@@ -1,4 +1,5 @@
 import postgres from "postgres";
+import { poolOptions } from "@/server/db/options";
 
 // Same database as owner.ts, but authenticated as app_data instead of the owner, so row
 // level security (see db/init.sql) actually applies to what this connection can do. Built by
@@ -21,15 +22,7 @@ function getAppSql() {
   if (globalForAppDb.appSql) return globalForAppDb.appSql;
 
   const url = appDataUrl();
-  // Cloud providers require TLS. Local Docker does not.
-  const useSsl = /sslmode=require|neon\.tech|supabase/.test(url);
-
-  const client = postgres(url, {
-    max: 10,
-    ssl: useSsl ? "require" : undefined,
-    prepare: false,
-    onnotice: () => {},
-  });
+  const client = postgres(url, poolOptions(url));
 
   // Cached in production too: without it every call opened a new pool that never closed.
   globalForAppDb.appSql = client;

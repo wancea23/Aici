@@ -87,20 +87,50 @@ export async function recordFailure(rule: Rule, id: string) {
     `;
   }
 
-  // Old rows are cleared now and then instead of by a scheduled job.
-  if (Math.random() < 0.02) {
-    await sql`
-      delete from staff_rate_limits
+  await maybeCleanUp();
+  return row.attempts;
+}
+
+// Old rows are cleared now and then instead of by a scheduled job. At most 500 at a time, found
+// through the last_attempt_at index, so the request that happens to do it never waits long.
+async function maybeCleanUp() {
+  if (Math.random() >= 0.02) return;
+  await sql`
+    delete from staff_rate_limits where rate_key in (
+      select rate_key from staff_rate_limits
       where last_attempt_at < now() - interval '1 day'
         and (next_allowed_at is null or next_allowed_at < now())
-    `;
-  }
-
-  return row.attempts;
+      limit 500
+    )
+  `;
 }
 
 // For limits that count every request, not only the failed ones.
 export const countAttempt = recordFailure;
+
+// Counts this request and says whether it is over the limit, in one statement. peek() and then
+// countAttempt() take two trips, and two requests arriving together could both pass the peek
+// before either was counted. For rules that count every request and have no backoff.
+export async function hit(rule: Rule, id: string): Promise<LimitState> {
+  const [row] = await sql<{ attempts: number; window_left: number }[]>`
+    insert into staff_rate_limits (rate_key, attempts, first_attempt_at, last_attempt_at)
+    values (${rateKey(rule, id)}, 1, now(), now())
+    on conflict (rate_key) do update set
+      attempts = case
+        when staff_rate_limits.first_attempt_at <= now() - ${rule.windowSec}::int * interval '1 second' then 1
+        else staff_rate_limits.attempts + 1 end,
+      first_attempt_at = case
+        when staff_rate_limits.first_attempt_at <= now() - ${rule.windowSec}::int * interval '1 second' then now()
+        else staff_rate_limits.first_attempt_at end,
+      last_attempt_at = now()
+    returning attempts,
+      greatest(1, ceil(extract(epoch from
+        (first_attempt_at + ${rule.windowSec}::int * interval '1 second' - now()))))::int as window_left
+  `;
+  await maybeCleanUp();
+  // The same ceiling as peek: requests 1 to max pass, the one after is refused.
+  return { blocked: row.attempts > rule.max, retryAfter: row.window_left, needsChallenge: false };
+}
 
 export function challengeDue(rule: Rule, attempts: number) {
   return rule.challengeAfter !== undefined && attempts >= rule.challengeAfter;

@@ -40,6 +40,9 @@ function position(highAccuracy: boolean) {
 
 export default function ReportForm() {
   const [photo, setPhoto] = useState<File | null>(null);
+  // The smaller copy that gets uploaded. Started as soon as the photo is picked, so it is
+  // usually ready by the time the person presses send, instead of being made only then.
+  const shrunk = useRef<Promise<Blob> | null>(null);
   const [preview, setPreview] = useState<string | null>(null);
   const [coords, setCoords] = useState<Coords | null>(null);
   // set once the person moves the pin, so a late GPS answer doesn't move it back
@@ -60,6 +63,7 @@ export default function ReportForm() {
   function onPhoto(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0] ?? null;
     setPhoto(file);
+    shrunk.current = file ? shrinkPhoto(file) : null;
     setPreview(file ? URL.createObjectURL(file) : null);
     if (file) void locate();
   }
@@ -119,7 +123,7 @@ export default function ReportForm() {
     setBusy(true);
     try {
       const body = new FormData();
-      body.set("photo", await shrinkPhoto(photo!), "photo.jpg");
+      body.set("photo", await (shrunk.current ?? shrinkPhoto(photo!)), "photo.jpg");
       body.set("category", category);
       body.set("description", description);
       body.set("lat", String(at.lat));
@@ -176,6 +180,7 @@ export default function ReportForm() {
 
   function reset() {
     setPhoto(null);
+    shrunk.current = null;
     setPreview(null);
     setCoords(null);
     byHand.current = false;

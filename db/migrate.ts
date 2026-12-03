@@ -85,6 +85,19 @@ async function main() {
   `;
   await sql`create index if not exists reports_citizen_idx on reports (citizen_id)`;
 
+  // The map cell, for the duplicate check (see init.sql and src/features/reports/cells.ts).
+  // Adding it rewrites the table once and blocks new reports meanwhile: about 6 s per 1M reports.
+  await sql`
+    alter table reports add column if not exists cell bigint generated always as (
+      (round(ST_Y(geom)::numeric, 3) * 1000)::bigint * 1000000 + (round(ST_X(geom)::numeric, 3) * 1000)::bigint
+    ) stored
+  `;
+  await sql`
+    create index if not exists reports_open_cell_idx on reports (category, cell)
+    where status in ('nou', 'in_lucru')
+  `;
+  await sql`create index if not exists staff_rate_limits_last_idx on staff_rate_limits (last_attempt_at)`;
+
   // app_data: the role ordinary app queries run as, so row-level security actually applies
   // (it never applies to the owner role this script itself connects as). Structure and
   // policies mirror db/init.sql exactly; see the comments there for what each one does.
@@ -110,7 +123,7 @@ async function main() {
   await sql`grant app_public to app_data`;
   await sql`grant usage on schema public to app_public`;
   await sql`
-    grant select (id, category, description, status, geom, duplicate_of, created_at)
+    grant select (id, category, description, status, geom, duplicate_of, created_at, cell)
     on reports to app_public
   `;
   await sql`alter table reports enable row level security`;
@@ -246,17 +259,19 @@ async function main() {
     console.log("APP_DB_PASSWORD is not set — app_data has no usable password yet.");
   }
 
+  // Only the rows still left to encrypt, picked out in SQL. Reading every report, and then each
+  // one's photo with its own query, took seconds at 1M reports for the reports alone and would
+  // take hours with the photos. 'enc:v1:' is the encrypted text prefix (see crypto.ts).
   const reports = await sql`
     select id, description, location, ST_Y(geom) as lat, ST_X(geom) as lng from reports
+    where location is null or left(description, 7) <> 'enc:v1:'
   `;
 
   let changed = 0;
   for (const r of reports) {
-    const [photo] = await sql`select data from report_photos where report_id = ${r.id}`;
     const needText = !isEncryptedText(r.description);
     const needLocation = !r.location;
-    const needPhoto = Boolean(photo) && !isEncryptedBytes(photo.data);
-    if (!needText && !needLocation && !needPhoto) continue;
+    if (!needText && !needLocation) continue;
 
     await sql.begin(async (tx) => {
       if (needText) {
@@ -274,18 +289,25 @@ async function main() {
           where id = ${r.id}
         `;
       }
-      if (needPhoto) {
-        await tx`
-          update report_photos set data = ${encryptBytes(photo.data, `report:${r.id}:photo`)}
-          where report_id = ${r.id}
-        `;
-      }
     });
     changed++;
   }
 
+  // Photos still saved as plain webp. An encrypted photo starts with the byte 1 (see crypto.ts).
+  const plainPhotos = await sql`
+    select report_id, data from report_photos
+    where substring(data from 1 for 1) <> decode('01', 'hex')
+  `;
+  for (const p of plainPhotos) {
+    if (isEncryptedBytes(p.data)) continue;
+    await sql`
+      update report_photos set data = ${encryptBytes(p.data, `report:${p.report_id}:photo`)}
+      where report_id = ${p.report_id}
+    `;
+  }
+
   await sql`alter table reports alter column location set not null`;
-  console.log(`${reports.length} reports checked, ${changed} encrypted now.`);
+  console.log(`${changed} reports and ${plainPhotos.length} photos encrypted now.`);
 
   // Fingerprints for photos saved before they existed. A photo that can't be decrypted with
   // this .env's key is left without one instead of stopping the whole migration.
