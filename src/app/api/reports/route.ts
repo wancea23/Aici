@@ -10,7 +10,7 @@ import { encryptBytes, encryptText } from "@/server/security/crypto";
 import { currentCitizen } from "@/features/citizens/session";
 import { requireStaffApi } from "@/features/staff/dal";
 import { clientInfo } from "@/server/http/request";
-import { countAttempt, peek, rules } from "@/server/security/rate-limit";
+import { hit, rules } from "@/server/security/rate-limit";
 import { fail, tooMany } from "@/server/http/responses";
 import { safeRoute } from "@/server/http/safe-route";
 import { sameOrigin } from "@/server/security/csrf";
@@ -34,9 +34,8 @@ async function handlePost(req: NextRequest) {
   }
 
   const ipKey = clientInfo(req).ip ?? "unknown";
-  const limit = await peek(rules.reportIp, ipKey);
+  const limit = await hit(rules.reportIp, ipKey);
   if (limit.blocked) return tooMany(limit.retryAfter);
-  await countAttempt(rules.reportIp, ipKey);
 
   const form = await req.formData();
   const photo = form.get("photo");
@@ -64,36 +63,41 @@ async function handlePost(req: NextRequest) {
     return NextResponse.json({ error: "fișierul nu e o imagine validă" }, { status: 400 });
   }
 
-  let clean: Buffer;
-  try {
-    clean = await cleanPhoto(raw);
-  } catch {
+  // The photo work is the slow part (resize, blur, re encode), so the session lookup in the
+  // database runs at the same time instead of after it.
+  const [clean, citizen] = await Promise.all([
+    cleanPhoto(raw).catch(() => null),
+    currentCitizen(),
+  ]);
+  if (!clean) {
     return NextResponse.json({ error: "fișierul nu e o imagine validă" }, { status: 400 });
   }
 
   const id = randomUUID();
   const { category, description, lat, lng } = parsed.data;
-  const citizen = await currentCitizen();
 
   // One transaction, so a report is never saved without its photo. Row-level security (see
   // db/init.sql) checks that an anonymous submission's citizen_id is null and a signed-in
-  // citizen's is their own, matching the value inserted here either way.
-  await withAccess({ citizenId: citizen?.id }, async (tx) => {
-    await tx`
-      insert into reports (id, category, description, location, geom, citizen_id)
-      values (
-        ${id}, ${category},
-        ${encryptText(description, `report:${id}:description`)},
-        ${encryptText(`${lat},${lng}`, `report:${id}:location`)},
-        ST_SetSRID(ST_MakePoint(${coarse(lng)}, ${coarse(lat)}), 4326),
-        ${citizen?.id ?? null}
-      )
-    `;
-    await tx`
-      insert into report_photos (report_id, data, sha256)
-      values (${id}, ${encryptBytes(clean, `report:${id}:photo`)}, ${photoFingerprint(clean)})
-    `;
-  });
+  // citizen's is their own, matching the value inserted here either way. Both inserts go out
+  // together and the database still runs them in this order, so the photo's policy sees the report.
+  await withAccess({ citizenId: citizen?.id }, (tx) =>
+    Promise.all([
+      tx`
+        insert into reports (id, category, description, location, geom, citizen_id)
+        values (
+          ${id}, ${category},
+          ${encryptText(description, `report:${id}:description`)},
+          ${encryptText(`${lat},${lng}`, `report:${id}:location`)},
+          ST_SetSRID(ST_MakePoint(${coarse(lng)}, ${coarse(lat)}), 4326),
+          ${citizen?.id ?? null}
+        )
+      `,
+      tx`
+        insert into report_photos (report_id, data, sha256)
+        values (${id}, ${encryptBytes(clean, `report:${id}:photo`)}, ${photoFingerprint(clean)})
+      `,
+    ])
+  );
 
   return NextResponse.json({ id }, { status: 201 });
 }

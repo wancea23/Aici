@@ -1,0 +1,70 @@
+# Reports under load
+
+What was changed so a report reaches the database fast and each request costs the server and the
+database as little as possible, how it was measured, and what is left for many thousands of
+reports at the same moment.
+
+## How it was measured
+
+A local copy of the database schema (`db/init.sql`) in PGlite with PostGIS, filled with
+**1,000,000 reports** (70% in Chisinau, like real use) and 200,000 rate limit rows. Each query was
+run exactly as the app sends it, under the same row-level security role, median of several runs.
+The app's own code (`withAccess`, the rate limit, the duplicate check, the report insert) was
+then run through postgres.js against it, and `npm run db:migrate` was run on the 1M reports.
+
+| Request | Before | After |
+|---|---|---|
+| Duplicate check (every report sends one) | 401 ms, reads the whole table | **1.4 ms**, same answers |
+| Rate limit cleanup (2% of requests) | 58 ms, reads the whole table | **1.8 ms**, at most 500 rows |
+| Public map list | 8 ms on **every** visit | 8 ms once per 15 s per server |
+| `db:migrate` on 1M reports | reads all 1M rows, then 1 query per photo | **7 s** in total, reads only what needs work |
+| Rate limit under a burst of 30 from one address | 30 of 30 passed (limit 20) | exactly 20 pass |
+
+## What changed
+
+- **The duplicate check uses an index now.** Under row-level security Postgres only uses an index
+  for comparisons marked *leakproof*, and PostGIS's `&&` is not, so `reports_geom_idx` was never
+  used by the app and every check read the whole table. Each report now has a `cell` column (its
+  rounded map point as one number, filled in by the database) with a plain index on open reports.
+  See `src/features/reports/cells.ts`.
+- **Rate limit in one statement** (`hit()` in `rate-limit.ts`) for the report form and the
+  duplicate check: one trip instead of two, and two requests at the same moment can no longer
+  both slip past the limit. The cleanup deletes at most 500 old rows through a new index.
+- **Fewer trips per request.** `withAccess` sets all row-level security facts in one statement.
+  The report and its photo are sent to the database together (still one transaction). The
+  session lookup runs while the photo is being cleaned instead of after.
+- **Prepared statements** (`src/server/db/options.ts`). With `prepare: false` every query with a
+  parameter took two trips (postgres.js first asks the parameter types). Now on for a direct
+  address and off for a pooled one; `DB_PREPARE` overrides it.
+- **Connections for serverless.** Idle connections close after 20 s, `DB_POOL_MAX` sets the pool
+  size.
+- **Public map**: its list is kept in memory for 15 s (`src/server/short-cache.ts`), so a crowd
+  opening the map causes one query, not one per visitor. A new report appears within 15 s.
+- **Upload**: the phone shrinks the photo to 1600 px (what the server keeps anyway, about 40%
+  smaller than before) as soon as it is picked, not after Send is pressed.
+- **Map**: zoomed out, nearby pins become one bubble with their number, bigger where more reports
+  are packed together; a click zooms in. Only what is on screen is drawn.
+
+## For the team
+
+1. **Run `npm run db:migrate` once** after merging. It adds the `cell` column and two indexes. On
+   the current beta database it takes a second; it locks new reports for about 6 s per million.
+2. **Vercel + Neon:** use Neon's **pooled** connection string (the host with `-pooler`) for
+   `DATABASE_URL` in Vercel, and set `DB_POOL_MAX=3`. Every Vercel instance opens its own pools
+   (two of them: owner and app_data), so many instances can run out of Neon's direct connections.
+   Neon's pooler supports protocol-level prepared statements, the kind postgres.js uses
+   (PgBouncer 1.22+, see https://neon.com/docs/connect/connection-pooling), so set
+   `DB_PREPARE=true` there too, then check that a report still saves.
+3. **The real limit now is the photo, not the database.** Cleaning one photo takes about 2.7 s of
+   CPU (number plates 2.0 s, faces 0.6 s; measured on a laptop), because both detectors run in
+   plain JavaScript/WebAssembly (`@tensorflow/tfjs` cpu backend, `onnxruntime-web`). Ideas, none
+   done yet:
+   - save the report first and blur in a background job (a queue service, or a jobs table that
+     a worker reads), so the citizen gets an answer at once;
+   - native runtimes (`onnxruntime-node`, `@tensorflow/tfjs-node`) are several times faster,
+     if they fit Vercel's function size;
+   - fewer detection tiles (`tiles.ts` runs 10 passes per photo).
+4. **Photos in object storage** (Vercel Blob, S3, R2) instead of `report_photos.data`: the
+   database stays small and backups fast. The table comment in `init.sql` already plans this.
+5. **Public map for very many reports**: it shows the newest 500. Showing more would mean asking
+   the server for the visible area only, grouped by `cell`.

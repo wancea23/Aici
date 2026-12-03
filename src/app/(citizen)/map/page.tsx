@@ -4,7 +4,7 @@ import Icon from "@/ui/Icon";
 import SiteFooter from "@/ui/SiteFooter";
 import SiteHeader from "@/ui/SiteHeader";
 import PublicMap from "@/features/map/PublicMap";
-import { listPublicReports } from "@/features/reports/queries";
+import { cachedPublicReports } from "@/features/reports/queries";
 import { publicDetails } from "@/server/env";
 
 export const metadata: Metadata = { title: "Harta sesizărilor" };
@@ -13,7 +13,7 @@ export const dynamic = "force-dynamic";
 // Open to everyone, no account needed.
 export default async function MapPage() {
   const details = publicDetails();
-  const reports = await listPublicReports(details);
+  const reports = await cachedPublicReports(details);
 
   return (
     <div className="flex min-h-screen flex-col bg-surface">

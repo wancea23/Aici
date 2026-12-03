@@ -21,10 +21,17 @@ export async function withAccess<T>(
   // begin()'s declared return type is UnwrapPromiseArray<T>, which only differs from T when T
   // itself is an array — never the case for anything this function is used for.
   return getAppSql().begin<T>(async (tx) => {
-    if (ctx.citizenId) await tx`select set_config('app.citizen_id', ${ctx.citizenId}, true)`;
-    if (ctx.staff) await tx`select set_config('app.is_staff', 'true', true)`;
-    if (ctx.publicDetails) await tx`select set_config('app.public_details', 'true', true)`;
-    if (ctx.publicOnly) await tx`set local role app_public`;
+    // All the facts in one statement, one trip to the database instead of one per fact. A fact
+    // that doesn't apply is set to '', which every policy reads the same as never set: '' is not
+    // 'true', and nullif(..., '') turns it into null. set_config('role', ..., true) is SET LOCAL ROLE.
+    if (ctx.citizenId || ctx.staff || ctx.publicDetails || ctx.publicOnly) {
+      await tx`
+        select set_config('app.citizen_id', ${ctx.citizenId ?? ""}, true),
+               set_config('app.is_staff', ${ctx.staff ? "true" : ""}, true),
+               set_config('app.public_details', ${ctx.publicDetails ? "true" : ""}, true)
+               ${ctx.publicOnly ? tx`, set_config('role', 'app_public', true)` : tx``}
+      `;
+    }
     return fn(tx);
   }) as Promise<T>;
 }

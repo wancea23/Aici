@@ -16,6 +16,7 @@ import {
 import { formatDate, howMany, timeAgo } from "@/ui/format";
 import { chisinau, mapStyle, pinShape, romanianLabels } from "@/features/map/setup";
 import { spreadPins } from "@/features/map/spread";
+import { bubbleSize, clusterPoints } from "@/features/map/cluster";
 
 export type Selection = { id: string; from: "map" | "list" } | null;
 
@@ -43,6 +44,11 @@ type Props = {
 const svgNS = "http://www.w3.org/2000/svg";
 // a big group would otherwise fill the popup and load every photo at once
 const maxThumbs = 8;
+// Zoomed out, pins closer than this on screen become one bubble with their number (see cluster.ts).
+// The biggest bubble is 60 px wide, so bubbles this far apart never cover each other.
+const clusterPx = 60;
+// From this zoom on every pin shows on its own. Picking a report in the list flies to 15 too.
+const clusterUntilZoom = 15;
 
 export default function ReportsMap({ reports, selection, onPick, photos = true, popups = true, area }: Props) {
   const box = useRef<HTMLDivElement>(null);
@@ -53,6 +59,8 @@ export default function ReportsMap({ reports, selection, onPick, photos = true, 
   // true after the map's first load event; m.loaded() goes false again while tiles load
   const ready = useRef(false);
   const markers = useRef(new Map<string, maplibregl.Marker>());
+  // redraws pins and bubbles for the current zoom, set by the effect that makes the pins
+  const layout = useRef<(() => void) | null>(null);
 
   useEffect(() => {
     const m = new maplibregl.Map({
@@ -88,11 +96,12 @@ export default function ReportsMap({ reports, selection, onPick, photos = true, 
     const m = map.current;
     if (!m) return;
 
-    const added: maplibregl.Marker[] = [];
-    markers.current.clear();
+    const pins = new Map<string, maplibregl.Marker>();
+    markers.current = pins;
     // reports on the same rounded point would hide each other, see spread.ts
     const shifts = spreadPins(reports);
 
+    // Every pin is made once here, but only put on the map while it isn't inside a bubble.
     for (const r of reports) {
       const el = pin(r);
       el.addEventListener("click", () => onPick(r.id));
@@ -100,10 +109,45 @@ export default function ReportsMap({ reports, selection, onPick, photos = true, 
       const shift = shifts.get(r.id) ?? [0, 0];
       const marker = new maplibregl.Marker({ element: el, anchor: "bottom", offset: shift }).setLngLat([r.lng, r.lat]);
       if (popups) marker.setPopup(reportPopup(r, photos, shift));
-      marker.addTo(m);
-      markers.current.set(r.id, marker);
-      added.push(marker);
+      pins.set(r.id, marker);
     }
+
+    const onMap = new Set<string>();
+    let bubbles: maplibregl.Marker[] = [];
+    // After every move or zoom: pins that would cover each other on screen become one bubble, and
+    // only what is on screen (with half a screen around it, so a short drag finds them there
+    // already) is drawn at all. Everything else stays off the page until the map gets to it.
+    const redraw = () => {
+      for (const b of bubbles) b.remove();
+      bubbles = [];
+      const { clientWidth: w, clientHeight: h } = m.getContainer();
+      const margin = Math.max(w, h) / 2;
+      const points = reports
+        .map((r) => ({ r, ...m.project([r.lng, r.lat]) }))
+        .filter((p) => p.x > -margin && p.y > -margin && p.x < w + margin && p.y < h + margin);
+      const shown = new Set<string>();
+      if (m.getZoom() >= clusterUntilZoom) {
+        for (const p of points) shown.add(p.r.id);
+      } else {
+        for (const group of clusterPoints(points, clusterPx)) {
+          if (group.length === 1) shown.add(group[0].r.id);
+          else bubbles.push(bubble(group.map((p) => p.r), m).addTo(m));
+        }
+      }
+      for (const [id, marker] of pins) {
+        if (shown.has(id) && !onMap.has(id)) {
+          marker.addTo(m);
+          onMap.add(id);
+        } else if (!shown.has(id) && onMap.has(id)) {
+          marker.remove();
+          onMap.delete(id);
+        }
+      }
+    };
+    layout.current = redraw;
+    if (ready.current) redraw();
+    else m.once("load", redraw);
+    m.on("moveend", redraw);
 
     const inside = area
       ? reports.filter((r) => r.lng >= area[0] && r.lat >= area[1] && r.lng <= area[2] && r.lat <= area[3])
@@ -127,7 +171,11 @@ export default function ReportsMap({ reports, selection, onPick, photos = true, 
     }
 
     return () => {
-      for (const marker of added) marker.remove();
+      m.off("moveend", redraw);
+      m.off("load", redraw);
+      layout.current = null;
+      for (const b of bubbles) b.remove();
+      for (const marker of pins.values()) marker.remove();
     };
   }, [reports, onPick, photos, popups, area]);
 
@@ -150,6 +198,8 @@ export default function ReportsMap({ reports, selection, onPick, photos = true, 
     const fly = () => {
       m.flyTo({ center: marker.getLngLat(), zoom: Math.max(m.getZoom(), 15), duration: 600 });
       m.once("moveend", () => {
+        // the pin may have been inside a bubble until now
+        layout.current?.();
         const popup = marker.getPopup();
         if (popup && !popup.isOpen()) marker.togglePopup();
       });
@@ -160,6 +210,33 @@ export default function ReportsMap({ reports, selection, onPick, photos = true, 
   }, [selection]);
 
   return <div ref={box} className="h-full w-full" />;
+}
+
+// One bubble for pins that would cover each other at this zoom, with how many there are. It sits
+// on the group's first pin, since group starts are always clusterPx apart (the middle of each group
+// could put two bubbles on top of each other). A click zooms in until the pins come apart; pins
+// that share one point open on their ring (spread.ts).
+function bubble(group: MapReport[], m: maplibregl.Map) {
+  const count = group.length;
+  const label = `${howMany(count, "sesizări")} aici. Apasă ca să mărești harta.`;
+
+  const el = document.createElement("div");
+  el.className = "report-cluster";
+  const button = document.createElement("button");
+  button.type = "button";
+  button.title = label;
+  button.setAttribute("aria-label", label);
+  button.textContent = count > 999 ? "999+" : String(count);
+  const size = `${bubbleSize(count)}px`;
+  button.style.width = size;
+  button.style.height = size;
+  button.addEventListener("click", () => {
+    const bounds = new maplibregl.LngLatBounds();
+    for (const r of group) bounds.extend([r.lng, r.lat]);
+    m.fitBounds(bounds, { padding: 40, maxZoom: clusterUntilZoom + 1, duration: 500 });
+  });
+  el.append(button);
+  return new maplibregl.Marker({ element: el, anchor: "center" }).setLngLat([group[0].lng, group[0].lat]);
 }
 
 function icon(category: string, attrs: Record<string, string | number>) {

@@ -2,6 +2,7 @@ import type postgres from "postgres";
 import { withAccess } from "@/server/db/access";
 import { decryptText } from "@/server/security/crypto";
 import { staffEmails } from "@/features/staff/accounts";
+import { shortCache } from "@/server/short-cache";
 
 export type ReportEvent = {
   id: string;
@@ -65,6 +66,10 @@ export async function listPublicReports(details: boolean, limit = 500): Promise<
     ...(details ? { description: readDescription(r.id, r.description) } : {}),
   }));
 }
+
+// The public map's list is the same for every visitor, so it is read from the database at most
+// once every 15 seconds per server. A new report shows up on the map within those 15 seconds.
+export const cachedPublicReports = shortCache(15_000, (details: boolean) => listPublicReports(details));
 
 // lat/lng are the point rounded to about 100 m, same as the public map, for the profile's map.
 export type CitizenReport = Pick<Report, "id" | "category" | "description" | "status" | "lat" | "lng" | "created_at" | "events">;

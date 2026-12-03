@@ -5,15 +5,14 @@ import { openGroupsNear } from "@/features/reports/duplicates";
 import { withAccess } from "@/server/db/access";
 import { publicDetails } from "@/server/env";
 import { clientInfo } from "@/server/http/request";
-import { countAttempt, peek, rules } from "@/server/security/rate-limit";
+import { hit, rules } from "@/server/security/rate-limit";
 import { tooMany } from "@/server/http/responses";
 import { safeRoute } from "@/server/http/safe-route";
 
 async function handleGet(req: NextRequest) {
   const ipKey = clientInfo(req).ip ?? "unknown";
-  const limit = await peek(rules.nearbyIp, ipKey);
+  const limit = await hit(rules.nearbyIp, ipKey);
   if (limit.blocked) return tooMany(limit.retryAfter);
-  await countAttempt(rules.nearbyIp, ipKey);
 
   const { searchParams } = new URL(req.url);
   const parsed = nearbyInput.safeParse({

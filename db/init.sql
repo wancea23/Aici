@@ -14,10 +14,18 @@ create table if not exists reports (
   -- Who reported it, for citizens who were signed in. Null for anonymous reports; the
   -- foreign key to citizen_users is added further down, once that table exists.
   citizen_id uuid,
-  created_at timestamptz not null default now()
+  created_at timestamptz not null default now(),
+  -- The public map point (geom rounded to 3 decimals) as one number, lat*1000 then lng*1000,
+  -- filled in by the database. The duplicate check looks reports up by it: under row-level
+  -- security the geom index can't be used (see src/features/reports/cells.ts), this one can.
+  cell bigint generated always as (
+    (round(ST_Y(geom)::numeric, 3) * 1000)::bigint * 1000000 + (round(ST_X(geom)::numeric, 3) * 1000)::bigint
+  ) stored
 );
 
 create index if not exists reports_geom_idx on reports using gist (geom);
+-- Open reports by category and map cell, for the duplicate check (only open ones can match).
+create index if not exists reports_open_cell_idx on reports (category, cell) where status in ('nou', 'in_lucru');
 create index if not exists reports_created_idx on reports (created_at desc);
 create index if not exists reports_duplicate_idx on reports (duplicate_of);
 create index if not exists reports_citizen_idx on reports (citizen_id);
@@ -60,7 +68,7 @@ end $$;
 
 grant app_public to app_data;
 grant usage on schema public to app_public;
-grant select (id, category, description, status, geom, duplicate_of, created_at) on reports to app_public;
+grant select (id, category, description, status, geom, duplicate_of, created_at, cell) on reports to app_public;
 
 alter table reports enable row level security;
 alter table report_photos enable row level security;
@@ -193,6 +201,9 @@ create table if not exists staff_rate_limits (
   last_attempt_at timestamptz not null default now(),
   next_allowed_at timestamptz
 );
+
+-- The cleanup of old rows (see rate-limit.ts) finds them through this instead of reading them all.
+create index if not exists staff_rate_limits_last_idx on staff_rate_limits (last_attempt_at);
 
 create table if not exists staff_audit_log (
   id bigint generated always as identity primary key,
