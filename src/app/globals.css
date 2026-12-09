@@ -114,11 +114,23 @@ body:has([data-inline-theme-toggle]) .global-theme-toggle {
   font-family: inherit;
 }
 
-.maplibregl-popup-content {
+.maplibregl-popup {
+  z-index: 10;
+}
+
+/* MapLibre's stylesheet loads after globals.css because the map is loaded dynamically, so match
+   with two classes to keep our padding, radius and shadow on every popup. */
+.maplibregl-popup .maplibregl-popup-content {
   padding: 0;
   overflow: hidden;
   border-radius: 0.875rem;
   box-shadow: 0 12px 32px -8px rgb(15 23 42 / 0.3), 0 2px 6px rgb(15 23 42 / 0.08);
+}
+
+.maplibregl-popup:has(.report-stack-popup).maplibregl-popup-anchor-top .maplibregl-popup-tip,
+.maplibregl-popup:has(.report-stack-popup).maplibregl-popup-anchor-top-left .maplibregl-popup-tip,
+.maplibregl-popup:has(.report-stack-popup).maplibregl-popup-anchor-top-right .maplibregl-popup-tip {
+  border-bottom-color: #f8fafc;
 }
 
 .report-pin {
@@ -188,4 +200,121 @@ body:has([data-inline-theme-toggle]) .global-theme-toggle {
 .report-cluster > button:focus-visible {
   outline: 3px solid #38bdf8;
   outline-offset: 2px;
+}
+
+/* Several reports sharing the exact same point at street zoom, see features/map/spots.ts.
+   The inner button scales so MapLibre keeps owning the outer marker's placement transform. */
+.report-stack {
+  cursor: pointer;
+}
+
+.report-stack-btn {
+  position: relative;
+  display: block;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #fbfdfd;
+  cursor: pointer;
+  transform-origin: 50% 100%;
+  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.report-stack-btn > svg {
+  display: block;
+  overflow: visible;
+  filter: drop-shadow(0 2px 4px rgb(15 23 42 / 0.32));
+}
+
+.report-stack-back {
+  transform-box: view-box;
+  transform-origin: 22px 43px;
+  transform: rotate(-16deg) scale(0.93);
+  transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.report-stack-back-shape {
+  fill: var(--pin-back);
+  stroke: #fbfdfd;
+  stroke-width: 2;
+}
+
+.report-stack-btn[data-uniform="true"] .report-stack-back-shape {
+  opacity: 0.72;
+}
+
+.report-stack-btn:hover {
+  transform: scale(1.08);
+}
+
+.report-stack-btn:hover .report-stack-back {
+  transform: rotate(-22deg) scale(0.95);
+}
+
+.report-stack-btn:focus-visible {
+  outline: 3px solid #38bdf8;
+  outline-offset: 2px;
+  border-radius: 9999px;
+}
+
+.report-stack.is-selected,
+.report-stack.is-open {
+  z-index: 2;
+}
+
+.report-stack.is-selected .report-stack-btn,
+.report-stack.is-open .report-stack-btn {
+  transform: scale(1.14);
+}
+
+.report-stack-badge {
+  position: absolute;
+  top: -2px;
+  right: -5px;
+  display: grid;
+  place-items: center;
+  min-width: 21px;
+  height: 21px;
+  padding: 0 5px;
+  border: 2px solid #fbfdfd;
+  border-radius: 9999px;
+  background: #0f172a;
+  color: #ffffff;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  box-shadow: 0 2px 5px rgb(15 23 42 / 0.35);
+  pointer-events: none;
+}
+
+.report-stack-popup {
+  outline: none;
+}
+
+.report-stack-list {
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: #cbd5e1 transparent;
+}
+
+.report-stack-list::-webkit-scrollbar {
+  width: 6px;
+}
+
+.report-stack-list::-webkit-scrollbar-thumb {
+  background: #cbd5e1;
+  border-radius: 9999px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .report-pin > svg,
+  .report-cluster > button,
+  .report-stack-btn,
+  .report-stack-back {
+    transition: none;
+  }
 }

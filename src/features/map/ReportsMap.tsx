@@ -3,20 +3,33 @@
 import { useEffect, useRef } from "react";
 import * as maplibregl from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
-import { createElement } from "lucide";
+import { createElement, Layers } from "lucide";
 import type { Report } from "@/features/reports/queries";
 import {
-  categoryIcons,
   categoryLabels,
   statusColors,
   statusLabels,
   type Category,
   type Status,
 } from "@/features/reports/validation";
-import { formatDate, howMany, timeAgo } from "@/ui/format";
+import { howMany } from "@/ui/format";
 import { chisinau, mapStyle, pinShape, romanianLabels } from "@/features/map/setup";
-import { spreadPins } from "@/features/map/spread";
 import { bubbleSize, clusterPoints } from "@/features/map/cluster";
+import {
+  formatBadgeCount,
+  groupSpots,
+  isSingleSpot,
+  nextInSpot,
+  spotKey,
+  spotSummary,
+  type Spot,
+} from "@/features/map/spots";
+import {
+  categoryIcon,
+  createReportPopup,
+  createStackPopup,
+  type StackPopupController,
+} from "@/features/map/popups";
 
 export type Selection = { id: string; from: "map" | "list" } | null;
 
@@ -26,6 +39,12 @@ export type MapReport = Pick<Report, "id" | "category" | "status" | "lat" | "lng
   // a group is one pin: staff get the ids grouped under it, the public map only the count
   members?: string[];
   count?: number;
+};
+
+type SpotEntry = {
+  spot: Spot<MapReport>;
+  marker: maplibregl.Marker;
+  stack: StackPopupController | null;
 };
 
 type Props = {
@@ -42,12 +61,10 @@ type Props = {
 };
 
 const svgNS = "http://www.w3.org/2000/svg";
-// a big group would otherwise fill the popup and load every photo at once
-const maxThumbs = 8;
 // Zoomed out, pins closer than this on screen become one bubble with their number (see cluster.ts).
 // The biggest bubble is 60 px wide, so bubbles this far apart never cover each other.
 const clusterPx = 60;
-// From this zoom on every pin shows on its own. Picking a report in the list flies to 15 too.
+// From this zoom on every spot shows on its own. Picking a report in the list flies to 15 too.
 const clusterUntilZoom = 15;
 
 export default function ReportsMap({ reports, selection, onPick, photos = true, popups = true, area }: Props) {
@@ -58,7 +75,9 @@ export default function ReportsMap({ reports, selection, onPick, photos = true, 
   const map = useRef<maplibregl.Map | null>(null);
   // true after the map's first load event; m.loaded() goes false again while tiles load
   const ready = useRef(false);
-  const markers = useRef(new Map<string, maplibregl.Marker>());
+  const entries = useRef(new Map<string, SpotEntry>());
+  const reportSpot = useRef(new Map<string, string>());
+  const selectionId = useRef<string | null>(null);
   // redraws pins and bubbles for the current zoom, set by the effect that makes the pins
   const layout = useRef<(() => void) | null>(null);
 
@@ -96,24 +115,79 @@ export default function ReportsMap({ reports, selection, onPick, photos = true, 
     const m = map.current;
     if (!m) return;
 
-    const pins = new Map<string, maplibregl.Marker>();
-    markers.current = pins;
-    // reports on the same rounded point would hide each other, see spread.ts
-    const shifts = spreadPins(reports);
+    const spotMap = new Map<string, SpotEntry>();
+    const byReport = new Map<string, string>();
+    entries.current = spotMap;
+    reportSpot.current = byReport;
 
-    // Every pin is made once here, but only put on the map while it isn't inside a bubble.
-    for (const r of reports) {
-      const el = pin(r);
-      el.addEventListener("click", () => onPick(r.id));
+    // Close every open popup except an optional spot so at most one card is open at a time.
+    const closeOtherPopups = (exceptKey?: string) => {
+      for (const [key, entry] of spotMap) {
+        if (key === exceptKey) continue;
+        if (entry.stack?.popup.isOpen()) entry.stack.popup.remove();
+        const lonePopup = entry.marker.getPopup();
+        if (lonePopup?.isOpen()) entry.marker.togglePopup();
+      }
+    };
 
-      const shift = shifts.get(r.id) ?? [0, 0];
-      const marker = new maplibregl.Marker({ element: el, anchor: "bottom", offset: shift }).setLngLat([r.lng, r.lat]);
-      if (popups) marker.setPopup(reportPopup(r, photos, shift));
-      pins.set(r.id, marker);
+    const spots = groupSpots(reports);
+    const approximate = Boolean(area);
+
+    // One marker per distinct coordinate: a normal pin when alone, or a stacked pin with a count
+    // badge and interactive list/detail card when several reports share the same point.
+    for (const spot of spots) {
+      for (const r of spot.reports) byReport.set(r.id, spot.key);
+
+      if (spot.reports.length === 1) {
+        const r = spot.reports[0];
+        const el = pin(r);
+        el.addEventListener("click", () => {
+          closeOtherPopups(spot.key);
+          onPick(r.id);
+        });
+        const marker = new maplibregl.Marker({ element: el, anchor: "bottom" }).setLngLat([spot.lng, spot.lat]);
+        if (popups) marker.setPopup(createReportPopup(r, photos));
+        spotMap.set(spot.key, { spot, marker, stack: null });
+      } else {
+        const { el, button } = stackPin(spot);
+        const marker = new maplibregl.Marker({ element: el, anchor: "bottom" }).setLngLat([spot.lng, spot.lat]);
+        const stack = popups
+          ? createStackPopup({
+              spot,
+              map: m,
+              photos,
+              approximate,
+              onPick,
+              getSelectedId: () => selectionId.current,
+              onOpenChange: (open) => el.classList.toggle("is-open", open),
+            })
+          : null;
+
+        button.addEventListener("click", (e) => {
+          e.stopPropagation();
+          if (stack) {
+            if (stack.popup.isOpen()) {
+              stack.popup.remove();
+            } else {
+              closeOtherPopups(spot.key);
+              stack.openList();
+            }
+          } else {
+            const nextId = nextInSpot(
+              spot.reports.map((r) => r.id),
+              selectionId.current
+            );
+            if (nextId) onPick(nextId);
+          }
+        });
+
+        spotMap.set(spot.key, { spot, marker, stack });
+      }
     }
 
     const onMap = new Set<string>();
     let bubbles: maplibregl.Marker[] = [];
+
     // After every move or zoom: pins that would cover each other on screen become one bubble, and
     // only what is on screen (with half a screen around it, so a short drag finds them there
     // already) is drawn at all. Everything else stays off the page until the map gets to it.
@@ -122,25 +196,49 @@ export default function ReportsMap({ reports, selection, onPick, photos = true, 
       bubbles = [];
       const { clientWidth: w, clientHeight: h } = m.getContainer();
       const margin = Math.max(w, h) / 2;
-      const points = reports
-        .map((r) => ({ r, ...m.project([r.lng, r.lat]) }))
-        .filter((p) => p.x > -margin && p.y > -margin && p.x < w + margin && p.y < h + margin);
       const shown = new Set<string>();
+
       if (m.getZoom() >= clusterUntilZoom) {
-        for (const p of points) shown.add(p.r.id);
+        for (const spot of spots) {
+          const p = m.project([spot.lng, spot.lat]);
+          if (p.x > -margin && p.y > -margin && p.x < w + margin && p.y < h + margin) {
+            shown.add(spot.key);
+          }
+        }
       } else {
+        const points = reports
+          .map((r) => ({ r, ...m.project([r.lng, r.lat]) }))
+          .filter((p) => p.x > -margin && p.y > -margin && p.x < w + margin && p.y < h + margin);
         for (const group of clusterPoints(points, clusterPx)) {
-          if (group.length === 1) shown.add(group[0].r.id);
-          else bubbles.push(bubble(group.map((p) => p.r), m).addTo(m));
+          if (group.length === 1) {
+            shown.add(spotKey(group[0].r.lat, group[0].r.lng));
+          } else {
+            bubbles.push(
+              bubble(
+                group.map((p) => p.r),
+                m,
+                (key) => {
+                  layout.current?.();
+                  const entry = spotMap.get(key);
+                  if (entry?.stack) {
+                    closeOtherPopups(key);
+                    entry.stack.openList();
+                  }
+                }
+              ).addTo(m)
+            );
+          }
         }
       }
-      for (const [id, marker] of pins) {
-        if (shown.has(id) && !onMap.has(id)) {
-          marker.addTo(m);
-          onMap.add(id);
-        } else if (!shown.has(id) && onMap.has(id)) {
-          marker.remove();
-          onMap.delete(id);
+
+      for (const [key, entry] of spotMap) {
+        if (shown.has(key) && !onMap.has(key)) {
+          entry.marker.addTo(m);
+          onMap.add(key);
+        } else if (!shown.has(key) && onMap.has(key)) {
+          if (entry.stack?.popup.isOpen()) entry.stack.popup.remove();
+          entry.marker.remove();
+          onMap.delete(key);
         }
       }
     };
@@ -175,38 +273,69 @@ export default function ReportsMap({ reports, selection, onPick, photos = true, 
       m.off("load", redraw);
       layout.current = null;
       for (const b of bubbles) b.remove();
-      for (const marker of pins.values()) marker.remove();
+      for (const entry of spotMap.values()) {
+        if (entry.stack?.popup.isOpen()) entry.stack.popup.remove();
+        entry.marker.remove();
+      }
     };
   }, [reports, onPick, photos, popups, area]);
 
-  // The picked report stays raised on the map, wherever it was picked.
+  // The picked report (or the stacked pin holding it) stays raised on the map.
   useEffect(() => {
-    for (const [id, marker] of markers.current) {
-      marker.getElement().classList.toggle("is-selected", id === selection?.id);
+    selectionId.current = selection?.id ?? null;
+    const selectedKey = selection?.id ? reportSpot.current.get(selection.id) : null;
+    for (const [key, entry] of entries.current) {
+      entry.marker.getElement().classList.toggle("is-selected", key === selectedKey);
+      entry.stack?.setSelectedId(selection?.id ?? null);
     }
   }, [selection, reports]);
 
   useEffect(() => {
     if (selection?.from !== "list") return;
     const m = map.current;
-    const marker = markers.current.get(selection.id);
-    if (!m || !marker) return;
+    const key = reportSpot.current.get(selection.id);
+    const entry = key ? entries.current.get(key) : null;
+    if (!m || !entry) return;
 
-    for (const other of markers.current.values()) {
-      if (other !== marker && other.getPopup()?.isOpen()) other.togglePopup();
+    for (const [otherKey, other] of entries.current) {
+      if (otherKey === key) continue;
+      if (other.stack?.popup.isOpen()) other.stack.popup.remove();
+      if (other.marker.getPopup()?.isOpen()) other.marker.togglePopup();
     }
-    const fly = () => {
-      m.flyTo({ center: marker.getLngLat(), zoom: Math.max(m.getZoom(), 15), duration: 600 });
-      m.once("moveend", () => {
-        // the pin may have been inside a bubble until now
-        layout.current?.();
-        const popup = marker.getPopup();
-        if (popup && !popup.isOpen()) marker.togglePopup();
-      });
+
+    let cancelled = false;
+    const openTarget = () => {
+      if (cancelled) return;
+      // the pin may have been inside a bubble until now
+      layout.current?.();
+      if (entry.stack) {
+        entry.stack.openDetail(selection.id);
+      } else {
+        const popup = entry.marker.getPopup();
+        if (popup && !popup.isOpen()) entry.marker.togglePopup();
+      }
     };
+
+    const fly = () => {
+      if (cancelled) return;
+      // If we are already looking right at this stack with its card open, switch straight to the report.
+      if (entry.stack?.popup.isOpen() && m.getZoom() >= clusterUntilZoom) {
+        entry.stack.openDetail(selection.id);
+        return;
+      }
+      m.flyTo({ center: entry.marker.getLngLat(), zoom: Math.max(m.getZoom(), clusterUntilZoom), duration: 600 });
+      m.once("moveend", openTarget);
+    };
+
     // before load, wait so the first framing of the pins does not undo the flight
     if (ready.current) fly();
     else m.once("load", fly);
+
+    return () => {
+      cancelled = true;
+      m.off("load", fly);
+      m.off("moveend", openTarget);
+    };
   }, [selection]);
 
   return <div ref={box} className="h-full w-full" />;
@@ -214,9 +343,9 @@ export default function ReportsMap({ reports, selection, onPick, photos = true, 
 
 // One bubble for pins that would cover each other at this zoom, with how many there are. It sits
 // on the group's first pin, since group starts are always clusterPx apart (the middle of each group
-// could put two bubbles on top of each other). A click zooms in until the pins come apart; pins
-// that share one point open on their ring (spread.ts).
-function bubble(group: MapReport[], m: maplibregl.Map) {
+// could put two bubbles on top of each other). A click zooms in until spots come apart; if every
+// report in the bubble shares one point, it flies in and opens that spot's list straight away.
+function bubble(group: MapReport[], m: maplibregl.Map, onArriveSingleSpot: (key: string) => void) {
   const count = group.length;
   const label = `${howMany(count, "sesizări")} aici. Apasă ca să mărești harta.`;
 
@@ -230,17 +359,24 @@ function bubble(group: MapReport[], m: maplibregl.Map) {
   const size = `${bubbleSize(count)}px`;
   button.style.width = size;
   button.style.height = size;
-  button.addEventListener("click", () => {
+  button.addEventListener("click", (e) => {
+    e.stopPropagation();
+    if (isSingleSpot(group)) {
+      const key = spotKey(group[0].lat, group[0].lng);
+      m.flyTo({
+        center: [group[0].lng, group[0].lat],
+        zoom: Math.max(m.getZoom(), clusterUntilZoom),
+        duration: 500,
+      });
+      m.once("moveend", () => onArriveSingleSpot(key));
+      return;
+    }
     const bounds = new maplibregl.LngLatBounds();
     for (const r of group) bounds.extend([r.lng, r.lat]);
-    m.fitBounds(bounds, { padding: 40, maxZoom: clusterUntilZoom + 1, duration: 500 });
+    m.fitBounds(bounds, { padding: 64, maxZoom: clusterUntilZoom + 1, duration: 500 });
   });
   el.append(button);
   return new maplibregl.Marker({ element: el, anchor: "center" }).setLngLat([group[0].lng, group[0].lat]);
-}
-
-function icon(category: string, attrs: Record<string, string | number>) {
-  return createElement(categoryIcons[category as Category] ?? categoryIcons.altul, attrs);
 }
 
 function pin(r: MapReport) {
@@ -258,155 +394,71 @@ function pin(r: MapReport) {
   shape.setAttribute("class", "report-pin-shape");
   shape.setAttribute("d", pinShape);
 
-  svg.append(shape, icon(r.category, { x: 8, y: 7, width: 16, height: 16, "stroke-width": 2.5 }));
+  svg.append(shape, categoryIcon(r.category, { x: 8, y: 7, width: 16, height: 16, "stroke-width": 2.5 }));
   el.append(svg);
   return el;
 }
 
-// Filled on first open, so the photos only load when someone looks. shift: how far the pin was
-// moved off a shared point, so the card opens over that pin.
-function reportPopup(r: MapReport, photos: boolean, [dx, dy]: [number, number]) {
-  const card = new maplibregl.Popup({
-    maxWidth: "none",
-    closeButton: false,
-    // The pin's tip is on the point and the open pin is scaled up, so a popup above has to clear it.
-    offset: {
-      center: [dx, dy - 25],
-      top: [dx, dy + 4],
-      "top-left": [dx, dy + 4],
-      "top-right": [dx, dy + 4],
-      bottom: [dx, dy - 54],
-      "bottom-left": [dx, dy - 54],
-      "bottom-right": [dx, dy - 54],
-      left: [dx + 22, dy - 25],
-      right: [dx - 22, dy - 25],
-    },
-  });
-  card.once("open", () => card.setDOMContent(photos ? popup(r) : publicPopup(r)));
-  return card;
-}
-
-function popup(r: MapReport) {
-  const el = document.createElement("div");
-  el.className = "w-64";
-
-  const media = document.createElement("div");
-  media.className = "relative";
-  const img = document.createElement("img");
-  img.src = `/api/media/${r.id}`;
-  img.alt = "";
-  img.className = "aspect-[4/3] w-full bg-slate-100 object-cover";
-
-  // Dark fade under the title so the white text reads on any photo.
-  const shade = document.createElement("div");
-  shade.className =
-    "absolute inset-x-0 bottom-0 h-2/3 bg-gradient-to-t from-slate-950/80 via-slate-950/30 to-transparent";
-
-  const caption = document.createElement("div");
-  caption.className = "absolute inset-x-3 bottom-2.5 text-white";
-  const title = line(
-    "flex items-center gap-1.5 text-[15px] font-semibold",
-    categoryLabels[r.category as Category] ?? r.category
-  );
-  title.prepend(icon(r.category, { class: "h-4 w-4 flex-none text-white/80" }));
-  const when = line("text-xs text-white/75", timeAgo(r.created_at));
-  when.title = formatDate(r.created_at);
-  caption.append(title, when);
-
-  media.append(img, shade, statusChip(r.status), caption);
-  el.append(media);
-  if (r.description) {
-    el.append(line("px-3.5 py-3 line-clamp-3 text-sm leading-snug text-slate-600", r.description));
-  }
-  const group = groupNote(r, r.description ? "px-3.5 pb-3" : "px-3.5 py-3");
-  if (group) el.append(group);
-  return el;
-}
-
-// The public card: what, how far along, and when. No photo and no description.
-function publicPopup(r: MapReport) {
-  const el = document.createElement("div");
-  el.className = "w-64 space-y-3 p-3.5";
-
-  const head = document.createElement("div");
-  head.className = "flex items-center gap-3";
-  const badge = document.createElement("div");
-  badge.className = "grid h-10 w-10 flex-none place-items-center rounded-full";
-  const color = statusColors[r.status as Status] ?? "#64748b";
-  badge.style.backgroundColor = `${color}1f`;
-  badge.style.color = color;
-  badge.append(icon(r.category, { class: "h-5 w-5" }));
-  const text = document.createElement("div");
-  text.className = "min-w-0";
-  text.append(
-    line("text-[15px] font-semibold leading-tight text-slate-900", categoryLabels[r.category as Category] ?? r.category),
-    line("mt-0.5 text-xs text-slate-500", "Locație aproximativă, cam 100 m")
-  );
-  head.append(badge, text);
-
-  const chips = document.createElement("div");
-  chips.className = "flex flex-wrap items-center gap-1.5";
-  chips.append(statusChip(r.status, "border border-slate-200"));
-  const total = r.count ?? 1;
-  if (total > 1) {
-    chips.append(
-      line("rounded-full bg-slate-900 px-2 py-0.5 text-xs font-medium text-white", `Raportată de ${howMany(total, "ori")}`)
-    );
-  }
-
-  const when = line("border-t border-slate-100 pt-2.5 text-xs text-slate-500", timeAgo(r.created_at));
-  when.title = formatDate(r.created_at);
-
-  el.append(head, chips, when);
-  return el;
-}
-
-// How many reports the pin stands for. Staff also get the photos of the ones grouped under it.
-function groupNote(r: MapReport, place: string) {
-  const total = r.members ? r.members.length + 1 : (r.count ?? 1);
-  if (total < 2) return null;
+// Stacked pin for reports sharing the exact same point: a tilted back teardrop anchored at the
+// same tip shows depth (tinted with the secondary status when mixed), and a dark counter badge on
+// the upper-right shoulder shows how many reports sit here.
+function stackPin(spot: Spot<MapReport>) {
+  const summary = spotSummary(spot.reports);
+  const count = spot.reports.length;
+  const breakdown = summary.statusCounts
+    .map(({ status, count: n }) => `${n} ${statusLabels[status as Status] ?? status}`)
+    .join(", ");
+  const label = `${howMany(count, "sesizări")} aici (${breakdown}). Apasă ca să le vezi.`;
 
   const el = document.createElement("div");
-  el.className = place;
-  el.append(line("text-xs font-medium text-slate-500", `Raportată de ${howMany(total, "ori")}`));
-  if (r.members?.length) {
-    const strip = document.createElement("div");
-    strip.className = "mt-1.5 flex flex-wrap gap-1.5";
-    for (const id of r.members.slice(0, maxThumbs)) {
-      const link = document.createElement("a");
-      link.href = `/api/media/${id}`;
-      link.target = "_blank";
-      link.rel = "noopener";
-      const img = document.createElement("img");
-      img.src = `/api/media/${id}`;
-      img.alt = "";
-      img.className = "h-12 w-12 rounded-md bg-slate-100 object-cover";
-      link.append(img);
-      strip.append(link);
-    }
-    const more = r.members.length - maxThumbs;
-    if (more > 0) strip.append(line("grid h-12 place-items-center px-1 text-xs text-slate-500", `+${more}`));
-    el.append(strip);
-  }
-  return el;
-}
+  el.className = "report-stack";
 
-function statusChip(status: string, place = "absolute left-2.5 top-2.5") {
-  const el = line(
-    `${place} inline-flex items-center gap-1.5 rounded-full bg-white/95 px-2 py-0.5 text-xs font-medium text-slate-800 shadow-sm`,
-    statusLabels[status as Status] ?? status
-  );
-  const dot = document.createElement("span");
-  dot.className = "h-2 w-2 rounded-full";
-  dot.style.backgroundColor = statusColors[status as Status] ?? "#64748b";
-  el.prepend(dot);
-  return el;
-}
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "report-stack-btn";
+  button.title = label;
+  button.setAttribute("aria-label", label);
+  const primaryColor = statusColors[summary.primaryStatus as Status] ?? "#64748b";
+  const backColor = summary.secondaryStatus
+    ? (statusColors[summary.secondaryStatus as Status] ?? primaryColor)
+    : primaryColor;
+  button.style.setProperty("--pin", primaryColor);
+  button.style.setProperty("--pin-back", backColor);
+  if (!summary.secondaryStatus) button.dataset.uniform = "true";
 
-// Descriptions come from citizens, so they go in as text and never as HTML.
-function line(className: string, text: string) {
-  const el = document.createElement("div");
-  el.className = className;
-  el.textContent = text;
-  return el;
+  const svg = document.createElementNS(svgNS, "svg");
+  svg.setAttribute("viewBox", "0 0 44 44");
+  svg.setAttribute("width", "44");
+  svg.setAttribute("height", "44");
+  svg.setAttribute("aria-hidden", "true");
+
+  const backGroup = document.createElementNS(svgNS, "g");
+  backGroup.setAttribute("class", "report-stack-back");
+  const backShape = document.createElementNS(svgNS, "path");
+  backShape.setAttribute("class", "report-stack-back-shape");
+  backShape.setAttribute("d", pinShape);
+  backShape.setAttribute("transform", "translate(6 5)");
+  backGroup.append(backShape);
+
+  const frontGroup = document.createElementNS(svgNS, "g");
+  frontGroup.setAttribute("transform", "translate(6 5)");
+  const frontShape = document.createElementNS(svgNS, "path");
+  frontShape.setAttribute("class", "report-pin-shape");
+  frontShape.setAttribute("d", pinShape);
+
+  const glyph = summary.sharedCategory
+    ? categoryIcon(summary.sharedCategory, { x: 8, y: 7, width: 16, height: 16, "stroke-width": 2.4 })
+    : createElement(Layers, { x: 8, y: 7, width: 16, height: 16, "stroke-width": 2.3 });
+
+  frontGroup.append(frontShape, glyph);
+  svg.append(backGroup, frontGroup);
+
+  const badge = document.createElement("span");
+  badge.className = "report-stack-badge";
+  badge.setAttribute("aria-hidden", "true");
+  badge.textContent = formatBadgeCount(count);
+
+  button.append(svg, badge);
+  el.append(button);
+  return { el, button };
 }
