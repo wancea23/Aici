@@ -1,104 +1,153 @@
 import "server-only";
-import fs from "node:fs";
 import path from "node:path";
-import sharp from "sharp";
-import "@tensorflow/tfjs-backend-cpu";
-import * as tf from "@tensorflow/tfjs-core";
-import "@tensorflow/tfjs-converter";
-import * as blazeface from "@tensorflow-models/blazeface";
-import { buildTiles, mergeOverlapping, type Box } from "@/features/photos/tiles";
+import * as ort from "onnxruntime-node";
+import sharp, { type OutputInfo, type OverlayOptions } from "sharp";
+import { createOnnxSession, decodeRaw, type RawImage } from "@/features/photos/ort";
+import { mergeOverlapping, nms, type Box, type ScoredBox } from "@/features/photos/tiles";
 
-// The model is bundled with the app instead of fetched from Google's hosting at request
-// time: a few milliseconds instead of ~2 seconds, and it keeps working even if that hosting
-// ever goes away. See public/models/blazeface for the two files this needs.
-const MODEL_DIR = path.join(process.cwd(), "public", "models", "blazeface");
+// YuNet 2026may from OpenCV Zoo (MIT licensed, 224 KB, dynamic HxW input shape). Trained to
+// detect faces between ~10x10 and ~300x300 px at native aspect ratio — dramatically sharper on
+// distant, angled, and occluded street faces than 128x128 BlazeFace, without needing a 10-tile grid.
+const MODEL_PATH = path.join(process.cwd(), "public", "models", "faces", "yunet.onnx");
 
-let modelPromise: Promise<blazeface.BlazeFaceModel> | null = null;
+const STRIDES = [8, 16, 32] as const;
+const HI_MAX_SIDE = 960;
+const LO_MAX_SIDE = 320;
+const LO_TRIGGER_SIDE = 480;
+const HI_SCORE_THRESHOLD = 0.6;
+const LO_SCORE_THRESHOLD = 0.65;
+const NMS_THRESHOLD = 0.3;
+// YuNet's raw box hugs eyebrows-to-chin tightly. A slight outward margin keeps the feathered oval
+// mask covering the whole face cleanly without spilling far over hair or background.
+const PAD_FACTOR = 0.08;
 
-function loadModel(): Promise<blazeface.BlazeFaceModel> {
-  modelPromise ??= (async () => {
-    await tf.setBackend("cpu");
-    await tf.ready();
+let sessionPromise: Promise<ort.InferenceSession> | null = null;
 
-    const modelJson = JSON.parse(fs.readFileSync(path.join(MODEL_DIR, "model.json"), "utf8"));
-    const weightBuffer = fs.readFileSync(path.join(MODEL_DIR, "group1-shard1of1.bin"));
-    // A Buffer's own .buffer is typed ArrayBufferLike (it can be a SharedArrayBuffer), and
-    // for a small file it can even be a view into a larger pool shared with unrelated reads
-    // elsewhere. Copying into a Uint8Array allocated right here sidesteps both problems: it
-    // holds exactly these bytes, and — unlike a Buffer's — is never shared-memory backed, so
-    // the cast below just states a fact tfjs's WeightData type otherwise can't be told.
-    const weightCopy = new Uint8Array(weightBuffer.byteLength);
-    weightCopy.set(weightBuffer);
-    const weightData = weightCopy.buffer as ArrayBuffer;
-    const artifacts: tf.io.ModelArtifacts = {
-      modelTopology: modelJson.modelTopology,
-      weightSpecs: modelJson.weightsManifest[0].weights,
-      weightData,
-      format: modelJson.format,
-      generatedBy: modelJson.generatedBy,
-      convertedBy: modelJson.convertedBy,
-    };
-    return blazeface.load({ modelUrl: tf.io.fromMemory(artifacts) });
-  })();
-  return modelPromise;
+function loadModel(): Promise<ort.InferenceSession> {
+  sessionPromise ??= createOnnxSession(MODEL_PATH);
+  return sessionPromise;
 }
 
-// BlazeFace resizes whatever it's given down to a fixed 128x128 before it looks at it, so a
-// face that's already small in a normal, uncropped photo shrinks to just a handful of pixels
-// there — confirmed directly: it found nothing at all on a real report-style photo even with
-// detection turned as sensitive as it goes, yet found the very same face instantly once
-// cropped in close. buildTiles (see tiles.ts) runs detection on the whole image plus a grid
-// of overlapping, zoomed in crops instead, giving a small face somewhere it isn't small.
+export type YuNetStrideOutput = {
+  stride: number;
+  cls: Float32Array;
+  obj: Float32Array;
+  bbox: Float32Array;
+};
 
-async function detectInRegion(model: blazeface.BlazeFaceModel, input: Buffer, region: Box): Promise<Box[]> {
-  const { data, info } = await sharp(input)
-    .extract(region)
-    .removeAlpha()
+// Pure decoder matching OpenCV's FaceDetectorYNImpl::postProcess (modules/objdetect/src/face_detect.cpp).
+// Kept pure so it can be unit-tested without loading the ONNX weights.
+export function decodeYuNet(
+  outputs: YuNetStrideOutput[],
+  padW: number,
+  padH: number,
+  scale: number,
+  imgWidth: number,
+  imgHeight: number,
+  scoreThreshold: number,
+  padFactor = PAD_FACTOR
+): ScoredBox[] {
+  const boxes: ScoredBox[] = [];
+  for (const { stride, cls, obj, bbox } of outputs) {
+    const cols = padW / stride;
+    const rows = padH / stride;
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        const idx = r * cols + c;
+        const cs = Math.min(1, Math.max(0, cls[idx]));
+        const os = Math.min(1, Math.max(0, obj[idx]));
+        const score = Math.sqrt(cs * os);
+        if (score < scoreThreshold) continue;
+
+        const base = idx * 4;
+        const cx = ((c + bbox[base]) * stride) / scale;
+        const cy = ((r + bbox[base + 1]) * stride) / scale;
+        const bw = (Math.exp(bbox[base + 2]) * stride) / scale;
+        const bh = (Math.exp(bbox[base + 3]) * stride) / scale;
+
+        const padX = bw * padFactor;
+        const padY = bh * padFactor;
+        const left = Math.max(0, Math.round(cx - bw / 2 - padX));
+        const top = Math.max(0, Math.round(cy - bh / 2 - padY));
+        const right = Math.min(imgWidth, Math.round(cx + bw / 2 + padX));
+        const bottom = Math.min(imgHeight, Math.round(cy + bh / 2 + padY));
+        if (right > left && bottom > top) {
+          boxes.push({ left, top, width: right - left, height: bottom - top, score });
+        }
+      }
+    }
+  }
+  return boxes;
+}
+
+async function detectAtScale(
+  session: ort.InferenceSession,
+  raw: RawImage,
+  maxSide: number,
+  scoreThreshold: number
+): Promise<ScoredBox[]> {
+  const scale = Math.min(1, maxSide / Math.max(raw.width, raw.height));
+  const rw = Math.max(1, Math.round(raw.width * scale));
+  const rh = Math.max(1, Math.round(raw.height * scale));
+  const padW = Math.ceil(rw / 32) * 32;
+  const padH = Math.ceil(rh / 32) * 32;
+
+  const { data } = await sharp(raw.data, {
+    raw: { width: raw.width, height: raw.height, channels: 3 },
+  })
+    .resize(rw, rh, { fit: "fill" })
+    .extend({
+      top: 0,
+      left: 0,
+      right: padW - rw,
+      bottom: padH - rh,
+      background: { r: 0, g: 0, b: 0 },
+    })
     .raw()
     .toBuffer({ resolveWithObject: true });
 
-  const tensor = tf.tensor3d(data, [info.height, info.width, info.channels]);
-  let faces: blazeface.NormalizedFace[];
-  try {
-    faces = await model.estimateFaces(tensor, false);
-  } finally {
-    tensor.dispose();
+  // OpenCV blobFromImage feeds unnormalized BGR [0..255] in NCHW layout.
+  const plane = padW * padH;
+  const chw = new Float32Array(3 * plane);
+  for (let i = 0; i < plane; i++) {
+    const p = i * 3;
+    chw[i] = data[p + 2];
+    chw[plane + i] = data[p + 1];
+    chw[2 * plane + i] = data[p];
   }
 
-  // BlazeFace's raw box already lands on the face itself — padding it out covered hair and
-  // ears that should stay visible, but shrinking it further left a sliver of jaw/cheek
-  // uncovered on one side. Left at zero: the raw box, no bigger and no smaller.
-  // Coordinates are within this crop; region.left/top shifts them back to the full image.
-  const padFactor = 0;
+  const tensor = new ort.Tensor("float32", chw, [1, 3, padH, padW]);
+  const out = await session.run({ [session.inputNames[0]]: tensor });
 
-  return faces
-    .map((face): Box | null => {
-      const [x1, y1] = face.topLeft as [number, number];
-      const [x2, y2] = face.bottomRight as [number, number];
-      const padX = (x2 - x1) * padFactor;
-      const padY = (y2 - y1) * padFactor;
+  const strideOutputs: YuNetStrideOutput[] = STRIDES.map((stride) => ({
+    stride,
+    cls: out[`cls_${stride}`].data as Float32Array,
+    obj: out[`obj_${stride}`].data as Float32Array,
+    bbox: out[`bbox_${stride}`].data as Float32Array,
+  }));
 
-      const left = Math.max(0, Math.round(x1 - padX)) + region.left;
-      const top = Math.max(0, Math.round(y1 - padY)) + region.top;
-      const right = Math.min(region.width, Math.round(x2 + padX)) + region.left;
-      const bottom = Math.min(region.height, Math.round(y2 + padY)) + region.top;
-      const width = right - left;
-      const height = bottom - top;
-      return width > 0 && height > 0 ? { left, top, width, height } : null;
-    })
-    .filter((b): b is Box => b !== null);
+  return decodeYuNet(strideOutputs, padW, padH, scale, raw.width, raw.height, scoreThreshold);
+}
+
+// Fast path taking an already-decoded RGB buffer (used by cleanPhoto to avoid redundant decodes).
+// High-res pass catches distant pedestrians down to ~18px; coarse pass catches close-up selfies
+// larger than YuNet's 300px training ceiling.
+export async function detectFacesRaw(raw: RawImage): Promise<Box[]> {
+  if (raw.width <= 0 || raw.height <= 0) return [];
+  const session = await loadModel();
+  const hi = await detectAtScale(session, raw, HI_MAX_SIDE, HI_SCORE_THRESHOLD);
+  const lo =
+    Math.max(raw.width, raw.height) > LO_TRIGGER_SIDE
+      ? await detectAtScale(session, raw, LO_MAX_SIDE, LO_SCORE_THRESHOLD)
+      : [];
+  return mergeOverlapping(nms([...hi, ...lo], NMS_THRESHOLD));
 }
 
 // Pixel positions of any detected faces, already clamped to the image bounds. Kept separate
 // from applyBlur below so the actual blurring can be tested without needing the model at all.
 export async function detectFaces(input: Buffer): Promise<Box[]> {
-  const meta = await sharp(input).metadata();
-  if (!meta.width || !meta.height) return [];
-
-  const model = await loadModel();
-  const tiles = buildTiles(meta.width, meta.height);
-  const perTile = await Promise.all(tiles.map((tile) => detectInRegion(model, input, tile)));
-  return mergeOverlapping(perTile.flat());
+  const raw = await decodeRaw(input);
+  return detectFacesRaw(raw);
 }
 
 const MIN_BLUR_SIGMA = 8;
@@ -107,15 +156,52 @@ const MIN_BLUR_SIGMA = 8;
 // Composited over a blurred crop with the "dest-in" blend mode, it keeps only the oval part
 // of that crop opaque — corners of the bounding box stay untouched, original pixels, instead
 // of blurring the whole rectangle around a face that's actually oval, not square.
-async function ellipseMask(width: number, height: number): Promise<Buffer> {
+async function ellipseMaskRaw(width: number, height: number): Promise<{ data: Buffer; info: OutputInfo }> {
   const svg = `<svg width="${width}" height="${height}">
     <ellipse cx="${width / 2}" cy="${height / 2}" rx="${width * 0.46}" ry="${height * 0.46}" fill="white" />
   </svg>`;
-  const hardEdge = await sharp(Buffer.from(svg)).png().toBuffer();
   // Blurring the mask itself softens its edge, rather than relying on SVG filter support,
   // which varies across the library sharp renders SVG with.
   const feather = Math.max(2, Math.min(width, height) * 0.08);
-  return sharp(hardEdge).blur(feather).toBuffer();
+  return sharp(Buffer.from(svg)).ensureAlpha().blur(feather).raw().toBuffer({ resolveWithObject: true });
+}
+
+// Builds raw RGBA oval-blurred overlays for compositing directly onto the image without
+// intermediate PNG encode/decode overhead.
+export async function buildFaceOverlays(raw: RawImage, boxes: Box[]): Promise<OverlayOptions[]> {
+  return Promise.all(
+    boxes.map(async (box) => {
+      const sigma = Math.max(MIN_BLUR_SIGMA, Math.max(box.width, box.height) / 5);
+      const [blurred, mask] = await Promise.all([
+        sharp(raw.data, { raw: { width: raw.width, height: raw.height, channels: 3 } })
+          .extract(box)
+          .ensureAlpha()
+          .blur(sigma)
+          .raw()
+          .toBuffer({ resolveWithObject: true }),
+        ellipseMaskRaw(box.width, box.height),
+      ]);
+      const oval = await sharp(blurred.data, {
+        raw: { width: blurred.info.width, height: blurred.info.height, channels: 4 },
+      })
+        .composite([
+          {
+            input: mask.data,
+            raw: { width: mask.info.width, height: mask.info.height, channels: 4 },
+            blend: "dest-in",
+          },
+        ])
+        .raw()
+        .toBuffer({ resolveWithObject: true });
+
+      return {
+        input: oval.data,
+        raw: { width: oval.info.width, height: oval.info.height, channels: 4 as const },
+        left: box.left,
+        top: box.top,
+      };
+    })
+  );
 }
 
 // Blurs each given region of the image, in the oval shape of a face rather than the
@@ -123,19 +209,8 @@ async function ellipseMask(width: number, height: number): Promise<Buffer> {
 // from detectFaces, or from a test that doesn't want to run the model.
 export async function applyBlur(input: Buffer, boxes: Box[]): Promise<Buffer> {
   if (boxes.length === 0) return input;
-
-  const overlays = await Promise.all(
-    boxes.map(async (box) => {
-      const sigma = Math.max(MIN_BLUR_SIGMA, Math.max(box.width, box.height) / 5);
-      const [blurred, mask] = await Promise.all([
-        sharp(input).extract(box).blur(sigma).toBuffer(),
-        ellipseMask(box.width, box.height),
-      ]);
-      const oval = await sharp(blurred).composite([{ input: mask, blend: "dest-in" }]).png().toBuffer();
-      return { input: oval, left: box.left, top: box.top };
-    })
-  );
-
+  const raw = await decodeRaw(input);
+  const overlays = await buildFaceOverlays(raw, boxes);
   // composite() adds an alpha channel even when nothing involved had one — stripped back
   // off so the output has the same shape as the input, not a surprise side effect of blurring.
   return sharp(input).composite(overlays).removeAlpha().toBuffer();

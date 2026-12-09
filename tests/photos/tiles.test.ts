@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { buildTiles, mergeOverlapping, type Box } from "../../src/features/photos/tiles";
+import { boxIoU, buildTiles, mergeOverlapping, nms, type Box } from "../../src/features/photos/tiles";
 
 test("buildTiles always covers the whole image and stays in bounds", () => {
   const width = 591;
@@ -8,14 +8,17 @@ test("buildTiles always covers the whole image and stays in bounds", () => {
   const tiles = buildTiles(width, height);
 
   assert.deepEqual(tiles[0], { left: 0, top: 0, width, height }, "first tile is the full image");
+  assert.equal(tiles.length, 5, "full image plus 2x2 overlapping grid");
   for (const t of tiles) {
     assert.ok(t.left >= 0 && t.top >= 0, "no negative origin");
     assert.ok(t.left + t.width <= width, "no overflow past the right edge");
     assert.ok(t.top + t.height <= height, "no overflow past the bottom edge");
   }
-  // Kept small on purpose (see the comment above buildTiles) — this is really a guard
-  // against someone widening the grid later without noticing the cost that adds.
-  assert.ok(tiles.length <= 12, `expected a small, fixed tile count, got ${tiles.length}`);
+});
+
+test("buildTiles skips sub-tiles when the image already fits inside the detector natively", () => {
+  const tiles = buildTiles(640, 480);
+  assert.deepEqual(tiles, [{ left: 0, top: 0, width: 640, height: 480 }]);
 });
 
 test("buildTiles handles a tiny image without producing an invalid tile", () => {
@@ -24,6 +27,22 @@ test("buildTiles handles a tiny image without producing an invalid tile", () => 
     assert.ok(t.width > 0 && t.height > 0);
     assert.ok(t.left + t.width <= 20 && t.top + t.height <= 15);
   }
+});
+
+test("nms keeps the highest-scoring box among overlapping duplicates and preserves separate boxes", () => {
+  const kept = nms(
+    [
+      { left: 10, top: 10, width: 40, height: 40, score: 0.72 },
+      { left: 12, top: 11, width: 40, height: 40, score: 0.95 },
+      { left: 120, top: 10, width: 30, height: 30, score: 0.81 },
+    ],
+    0.3
+  );
+  assert.deepEqual(kept, [
+    { left: 12, top: 11, width: 40, height: 40 },
+    { left: 120, top: 10, width: 30, height: 30 },
+  ]);
+  assert.equal(boxIoU(kept[0], kept[1]), 0);
 });
 
 test("mergeOverlapping leaves separate targets separate", () => {

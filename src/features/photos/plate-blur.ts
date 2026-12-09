@@ -1,58 +1,42 @@
 import "server-only";
-import fs from "node:fs";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
-import sharp from "sharp";
-import * as ort from "onnxruntime-web/wasm";
+import * as ort from "onnxruntime-node";
+import sharp, { type OverlayOptions } from "sharp";
+import { createOnnxSession, decodeRaw, type RawImage } from "@/features/photos/ort";
 import { buildTiles, mergeOverlapping, type Box } from "@/features/photos/tiles";
 
 // A YOLOv9-tiny model trained specifically for license plates (MIT licensed, from
-// github.com/ankandrew/open-image-models), bundled the same way the face model is: read from
-// disk at request time instead of fetched over the network, so it keeps working offline and
-// doesn't depend on that hosting staying up. See public/models/plates for the file this needs.
+// github.com/ankandrew/open-image-models), bundled on disk so it keeps working offline and
+// doesn't depend on external hosting. Runs natively via onnxruntime-node (C++ CPU backend).
 const MODEL_PATH = path.join(process.cwd(), "public", "models", "plates", "plate-detector.onnx");
 
-// onnxruntime-web resolves its .wasm files relative to wherever it thinks it's running from,
-// which is a bundler's guess, not a fact, once Next.js has packed this file into its own
-// server bundle. Pointing it at the real on-disk location directly sidesteps that guess,
-// the same reasoning that has the face model read via fs instead of an import. It has to be a
-// file:// URL, not a raw path — onnxruntime-web loads it with a dynamic import(), and on
-// Windows a bare "C:\..." path isn't a URL scheme that's valid there.
-const WASM_DIR = pathToFileURL(path.join(process.cwd(), "node_modules", "onnxruntime-web", "dist") + path.sep).href;
-
 const IMG_SIZE = 640;
+const PLANE = IMG_SIZE * IMG_SIZE;
 const SCORE_THRESHOLD = 0.5;
 
 let sessionPromise: Promise<ort.InferenceSession> | null = null;
 
 function loadModel(): Promise<ort.InferenceSession> {
-  sessionPromise ??= (async () => {
-    ort.env.wasm.wasmPaths = WASM_DIR;
-    // Threaded WASM wants SharedArrayBuffer and cross-origin isolation headers, neither of
-    // which mean anything in a serverless function — forced off so it can't silently try and
-    // fail differently on different hosts. Tiles already give this a way to use more than one
-    // core's worth of work; this just keeps each individual inference call predictable.
-    ort.env.wasm.numThreads = 1;
-    const modelBytes = fs.readFileSync(MODEL_PATH);
-    return ort.InferenceSession.create(modelBytes, { executionProviders: ["wasm"] });
-  })();
+  sessionPromise ??= createOnnxSession(MODEL_PATH);
   return sessionPromise;
 }
 
-type Letterboxed = { data: Float32Array; ratio: number; dw: number; dh: number };
+type LetterboxGeom = { ratio: number; dw: number; dh: number };
 
-// Resizes onto a square IMG_SIZE canvas without distorting the image's aspect ratio, padding
-// the leftover space with mid-gray — exactly how this model was trained, per the reference
-// implementation (github.com/ankandrew/open-image-models, yolo_v9/preprocess.py). ratio/dw/dh
-// let detectInRegion below map a detection back out of this padded square afterwards.
-async function letterbox(input: Buffer, width: number, height: number): Promise<Letterboxed> {
-  const ratio = Math.min(IMG_SIZE / height, IMG_SIZE / width);
-  const newWidth = Math.round(width * ratio);
-  const newHeight = Math.round(height * ratio);
+// Extracts `region` directly from the decoded RGB buffer, resizes onto a square IMG_SIZE canvas
+// with mid-gray letterbox padding (matching open-image-models yolo_v9/preprocess.py), and writes
+// CHW float32 [0, 1] pixels into the caller's reused buffer to avoid allocating ~5 MB per tile.
+async function letterboxInto(raw: RawImage, region: Box, chw: Float32Array): Promise<LetterboxGeom> {
+  const ratio = Math.min(IMG_SIZE / region.height, IMG_SIZE / region.width);
+  const newWidth = Math.max(1, Math.round(region.width * ratio));
+  const newHeight = Math.max(1, Math.round(region.height * ratio));
   const dw = Math.round((IMG_SIZE - newWidth) / 2 - 0.1);
   const dh = Math.round((IMG_SIZE - newHeight) / 2 - 0.1);
 
-  const { data } = await sharp(input)
+  const { data } = await sharp(raw.data, {
+    raw: { width: raw.width, height: raw.height, channels: 3 },
+  })
+    .extract(region)
     .resize(newWidth, newHeight, { fit: "fill" })
     .extend({
       top: dh,
@@ -61,30 +45,32 @@ async function letterbox(input: Buffer, width: number, height: number): Promise<
       right: IMG_SIZE - newWidth - dw,
       background: { r: 114, g: 114, b: 114 },
     })
-    .removeAlpha()
     .raw()
     .toBuffer({ resolveWithObject: true });
 
-  // HWC uint8 RGB -> CHW float32 in [0, 1], the layout and range the model was trained on.
-  const plane = IMG_SIZE * IMG_SIZE;
-  const chw = new Float32Array(3 * plane);
-  for (let i = 0; i < plane; i++) {
-    chw[i] = data[i * 3] / 255;
-    chw[plane + i] = data[i * 3 + 1] / 255;
-    chw[2 * plane + i] = data[i * 3 + 2] / 255;
+  const inv = 1 / 255;
+  for (let i = 0; i < PLANE; i++) {
+    const p = i * 3;
+    chw[i] = data[p] * inv;
+    chw[PLANE + i] = data[p + 1] * inv;
+    chw[2 * PLANE + i] = data[p + 2] * inv;
   }
-  return { data: chw, ratio, dw, dh };
+  return { ratio, dw, dh };
 }
 
-async function detectInRegion(session: ort.InferenceSession, input: Buffer, region: Box): Promise<Box[]> {
-  const crop = await sharp(input).extract(region).toBuffer();
-  const { data, ratio, dw, dh } = await letterbox(crop, region.width, region.height);
-  const tensor = new ort.Tensor("float32", data, [1, 3, IMG_SIZE, IMG_SIZE]);
+async function detectInRegion(
+  session: ort.InferenceSession,
+  raw: RawImage,
+  region: Box,
+  chw: Float32Array
+): Promise<Box[]> {
+  const { ratio, dw, dh } = await letterboxInto(raw, region, chw);
+  const tensor = new ort.Tensor("float32", chw, [1, 3, IMG_SIZE, IMG_SIZE]);
 
   const output = await session.run({ [session.inputNames[0]]: tensor });
   const predictions = output[session.outputNames[0]];
-  const cols = predictions.dims[1] as number;
   const rows = predictions.dims[0] as number;
+  const cols = predictions.dims[1] as number;
   const values = predictions.data as Float32Array;
 
   const boxes: Box[] = [];
@@ -111,57 +97,72 @@ async function detectInRegion(session: ort.InferenceSession, input: Buffer, regi
   return boxes;
 }
 
-// Pixel positions of any detected plates, already clamped to the image bounds. Kept separate
-// from applyPlateBlur below so the actual blurring can be tested without needing the model.
-export async function detectPlates(input: Buffer): Promise<Box[]> {
-  const meta = await sharp(input).metadata();
-  if (!meta.width || !meta.height) return [];
-
+// Fast path taking an already-decoded RGB buffer (used by cleanPhoto to avoid redundant decodes).
+export async function detectPlatesRaw(raw: RawImage): Promise<Box[]> {
+  if (raw.width <= 0 || raw.height <= 0) return [];
   const session = await loadModel();
-  const tiles = buildTiles(meta.width, meta.height);
-  const perTile: Box[][] = [];
-  // Run tiles one at a time, not with Promise.all: this is single-threaded WASM on the same
-  // thread either way, and running them one at a time keeps peak memory to one tile's tensor
-  // instead of all ten at once.
+  const tiles = buildTiles(raw.width, raw.height);
+  const chw = new Float32Array(3 * PLANE);
+  const all: Box[] = [];
   for (const tile of tiles) {
-    perTile.push(await detectInRegion(session, input, tile));
+    const found = await detectInRegion(session, raw, tile, chw);
+    for (const box of found) all.push(box);
   }
-  return mergeOverlapping(perTile.flat());
+  return mergeOverlapping(all);
+}
+
+// Pixel positions of any detected plates, already clamped to the image bounds. Kept separate
+// from applyPlateBlur below so the actual blurring can be tested without needing the model at all.
+export async function detectPlates(input: Buffer): Promise<Box[]> {
+  const raw = await decodeRaw(input);
+  return detectPlatesRaw(raw);
 }
 
 const MIN_BLUR_SIGMA = 10;
 // A little bigger than the detected box: the model's box tends to hug the plate's printed
 // characters tightly, right up to its edge or frame, and a report photo is rarely dead-on
 // square to the plate — a small margin keeps a blurred-but-still-legible sliver from surviving
-// at an angled edge, the same class of gap that came up tuning the face oval, without needing
-// nearly as much tuning here since a plate has no hair or ears to accidentally keep visible.
+// at an angled edge.
 const PAD_FACTOR = 0.15;
+
+// Builds raw RGB blurred rectangle overlays directly from the decoded image buffer.
+export async function buildPlateOverlays(raw: RawImage, boxes: Box[]): Promise<OverlayOptions[]> {
+  return Promise.all(
+    boxes.map(async (box) => {
+      const padX = Math.round(box.width * PAD_FACTOR);
+      const padY = Math.round(box.height * PAD_FACTOR);
+      const left = Math.max(0, box.left - padX);
+      const top = Math.max(0, box.top - padY);
+      const right = Math.min(raw.width, box.left + box.width + padX);
+      const bottom = Math.min(raw.height, box.top + box.height + padY);
+      const padded: Box = { left, top, width: right - left, height: bottom - top };
+
+      const sigma = Math.max(MIN_BLUR_SIGMA, Math.max(padded.width, padded.height) / 3);
+      const blurred = await sharp(raw.data, {
+        raw: { width: raw.width, height: raw.height, channels: 3 },
+      })
+        .extract(padded)
+        .blur(sigma)
+        .raw()
+        .toBuffer({ resolveWithObject: true });
+
+      return {
+        input: blurred.data,
+        raw: { width: blurred.info.width, height: blurred.info.height, channels: 3 as const },
+        left: padded.left,
+        top: padded.top,
+      };
+    })
+  );
+}
 
 // Blurs each given region of the image — a plain rectangle, unlike the face oval, since a
 // plate already is one. Pure image editing, no detection — the regions can come from
 // detectPlates, or from a test that doesn't want to run the model.
 export async function applyPlateBlur(input: Buffer, boxes: Box[]): Promise<Buffer> {
   if (boxes.length === 0) return input;
-  const meta = await sharp(input).metadata();
-  const width = meta.width ?? 0;
-  const height = meta.height ?? 0;
-
-  const overlays = await Promise.all(
-    boxes.map(async (box) => {
-      const padX = Math.round(box.width * PAD_FACTOR);
-      const padY = Math.round(box.height * PAD_FACTOR);
-      const left = Math.max(0, box.left - padX);
-      const top = Math.max(0, box.top - padY);
-      const right = Math.min(width, box.left + box.width + padX);
-      const bottom = Math.min(height, box.top + box.height + padY);
-      const padded: Box = { left, top, width: right - left, height: bottom - top };
-
-      const sigma = Math.max(MIN_BLUR_SIGMA, Math.max(padded.width, padded.height) / 3);
-      const blurred = await sharp(input).extract(padded).blur(sigma).toBuffer();
-      return { input: blurred, left: padded.left, top: padded.top };
-    })
-  );
-
+  const raw = await decodeRaw(input);
+  const overlays = await buildPlateOverlays(raw, boxes);
   return sharp(input).composite(overlays).removeAlpha().toBuffer();
 }
 

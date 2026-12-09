@@ -22,36 +22,46 @@ const oldPaths = [
   ["/cont", "/account"],
 ];
 
-// onnxruntime-web (plate detection) ships every backend it supports — webgl, webgpu, a
-// native Node binding, several WASM feature variants — in one package, and Next's file
-// tracer bundles the lot with any route that touches it: ~136MB for one dependency. Only
-// the plain, single-threaded WASM backend is ever used here (see plate-blur.ts), confirmed
-// by literally removing everything else from node_modules and re-running real detection
-// against it. These patterns exclude the other ~120MB that was proven unreachable.
+// onnxruntime-node ships native binaries for Linux, macOS and Windows (x64 + arm64) in one
+// package (~290 MB total). Next's file tracer sees onnxruntime_binding.node via require(), but
+// misses the sibling shared library (libonnxruntime.so.1 / onnxruntime.dll) that the OS loader
+// opens dynamically. Include the current platform's CPU library explicitly and exclude all other
+// platforms so the Vercel (linux/x64) /api/reports bundle stays ~57 MB (well under 250 MB).
+const ortPlatformDirs = ["darwin/arm64", "linux/arm64", "linux/x64", "win32/arm64", "win32/x64"];
+const currentOrtDir = `${process.platform}/${process.arch}`;
+const ortIncludes = [
+  `./node_modules/onnxruntime-node/bin/napi-v*/${currentOrtDir}/onnxruntime_binding.node`,
+  `./node_modules/onnxruntime-node/bin/napi-v*/${currentOrtDir}/libonnxruntime.so*`,
+  `./node_modules/onnxruntime-node/bin/napi-v*/${currentOrtDir}/libonnxruntime*.dylib`,
+  `./node_modules/onnxruntime-node/bin/napi-v*/${currentOrtDir}/onnxruntime.dll`,
+];
+const ortExcludes = [
+  ...ortPlatformDirs
+    .filter((dir) => dir !== currentOrtDir)
+    .map((dir) => `./node_modules/onnxruntime-node/bin/napi-v*/${dir}/**`),
+  // DirectML / DXC shaders and CUDA/TensorRT providers are GPU-only; we run CPU-only.
+  "./node_modules/onnxruntime-node/bin/napi-v*/win32/*/DirectML.dll",
+  "./node_modules/onnxruntime-node/bin/napi-v*/win32/*/dxcompiler.dll",
+  "./node_modules/onnxruntime-node/bin/napi-v*/win32/*/dxil.dll",
+  "./node_modules/onnxruntime-node/bin/napi-v*/linux/*/libonnxruntime_providers_*.so*",
+];
+
 const nextConfig = {
   // No "X-Powered-By: Next.js" on every response, it only tells an attacker what to look up.
   poweredByHeader: false,
+  // Load native N-API ONNX Runtime addon directly from node_modules instead of bundling it.
+  serverExternalPackages: ["onnxruntime-node"],
   async headers() {
     return [{ source: "/:path*", headers: securityHeaders }];
   },
   async redirects() {
     return oldPaths.map(([source, destination]) => ({ source, destination, permanent: true }));
   },
+  outputFileTracingIncludes: {
+    "/api/reports": ortIncludes,
+  },
   outputFileTracingExcludes: {
-    "*": [
-      "./node_modules/onnxruntime-web/dist/ort.js",
-      "./node_modules/onnxruntime-web/dist/ort.mjs",
-      "./node_modules/onnxruntime-web/dist/ort.min.*",
-      "./node_modules/onnxruntime-web/dist/ort.bundle.min.mjs",
-      "./node_modules/onnxruntime-web/dist/ort.all.*",
-      "./node_modules/onnxruntime-web/dist/ort.node.*",
-      "./node_modules/onnxruntime-web/dist/ort.webgl.*",
-      "./node_modules/onnxruntime-web/dist/ort.webgpu.*",
-      "./node_modules/onnxruntime-web/dist/ort.jspi.*",
-      "./node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.jsep.*",
-      "./node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.jspi.*",
-      "./node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.asyncify.*",
-    ],
+    "*": ortExcludes,
   },
 };
 

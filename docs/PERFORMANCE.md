@@ -55,15 +55,11 @@ then run through postgres.js against it, and `npm run db:migrate` was run on the
    Neon's pooler supports protocol-level prepared statements, the kind postgres.js uses
    (PgBouncer 1.22+, see https://neon.com/docs/connect/connection-pooling), so set
    `DB_PREPARE=true` there too, then check that a report still saves.
-3. **The real limit now is the photo, not the database.** Cleaning one photo takes about 2.7 s of
-   CPU (number plates 2.0 s, faces 0.6 s; measured on a laptop), because both detectors run in
-   plain JavaScript/WebAssembly (`@tensorflow/tfjs` cpu backend, `onnxruntime-web`). Ideas, none
-   done yet:
-   - save the report first and blur in a background job (a queue service, or a jobs table that
-     a worker reads), so the citizen gets an answer at once;
-   - native runtimes (`onnxruntime-node`, `@tensorflow/tfjs-node`) are several times faster,
-     if they fit Vercel's function size;
-   - fewer detection tiles (`tiles.ts` runs 10 passes per photo).
+3. **Photo blurring (faces + license plates) moved to native ONNX Runtime + YuNet:**
+   - Replaced pure-JS `@tensorflow/tfjs` + 10-tile 128×128 BlazeFace with **YuNet (`face_detection_yunet_2026may.onnx`, MIT, 224 KB)** running dual-scale (`960 px` + `320 px`) on native C++ `onnxruntime-node`.
+   - Moved `plate-detector.onnx` (`yolo-v9-t-640`, MIT) from single-threaded `onnxruntime-web` WASM to native `onnxruntime-node` with a `1 + 2×2` overlapping tile grid (5 passes on large photos, 1 pass on photos `<= 720 px`), a reused tensor buffer, and a single raw-RGB decode + single-pass composite into WebP.
+   - Measured end-to-end on a 1600×1200 JPEG (`cleanPhoto`, warm median): **3,621 ms → 226 ms (~16× faster)** — faces **910 ms → 25 ms (~36× faster, with higher crowd/distant-face recall)** and plates **2,507 ms → 98 ms (~25× faster)**.
+   - Next step if upload traffic ever outgrows synchronous blurring: save the report first and blur in a background worker queue.
 4. **Photos in object storage** (Vercel Blob, S3, R2) instead of `report_photos.data`: the
    database stays small and backups fast. The table comment in `init.sql` already plans this.
 5. **Public map for very many reports**: it shows the newest 500. Showing more would mean asking
