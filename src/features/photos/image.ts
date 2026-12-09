@@ -1,6 +1,7 @@
 import sharp from "sharp";
-import { blurFaces } from "@/features/photos/face-blur";
-import { blurPlates } from "@/features/photos/plate-blur";
+import { buildFaceOverlays, detectFacesRaw } from "@/features/photos/face-blur";
+import { buildPlateOverlays, detectPlatesRaw } from "@/features/photos/plate-blur";
+import type { RawImage } from "@/features/photos/ort";
 
 const allowed = new Set(["jpeg", "png", "webp"]);
 
@@ -31,17 +32,30 @@ export async function cleanPhoto(input: Buffer): Promise<Buffer> {
     throw new Error("unsupported image");
   }
 
-  const resized = await image
+  // Decode, orient, and cap to 1600px ONCE into a raw RGB buffer shared by both detectors and
+  // the final composite pass — avoiding dozens of intermediate JPEG/PNG encode-decode round trips.
+  const { data, info } = await image
     .rotate()
     .resize(1600, 1600, { fit: "inside", withoutEnlargement: true })
-    .toBuffer();
+    .removeAlpha()
+    .raw()
+    .toBuffer({ resolveWithObject: true });
 
-  // Blurring happens on the already-resized image: one known size to reason about, and both
-  // faces and plates get bigger, easier-to-detect regions than shrinking down first would give.
-  // Sequential, not parallel: each stage composites its own blur onto the image the other
-  // stage produced, and faces/plates are never in the exact same pixels to fight over.
-  const noFaces = await blurFaces(resized);
-  const noPlates = await blurPlates(noFaces);
+  const raw: RawImage = { data, width: info.width, height: info.height };
 
-  return sharp(noPlates).webp({ quality: 75 }).toBuffer();
+  // Face and plate detection both read the same raw pixels without mutating them, so they run
+  // concurrently on ONNX Runtime's native thread pool.
+  const [faceBoxes, plateBoxes] = await Promise.all([detectFacesRaw(raw), detectPlatesRaw(raw)]);
+
+  const [faceOverlays, plateOverlays] = await Promise.all([
+    buildFaceOverlays(raw, faceBoxes),
+    buildPlateOverlays(raw, plateBoxes),
+  ]);
+  const overlays = [...faceOverlays, ...plateOverlays];
+
+  let out = sharp(raw.data, { raw: { width: raw.width, height: raw.height, channels: 3 } });
+  if (overlays.length > 0) {
+    out = out.composite(overlays).removeAlpha();
+  }
+  return out.webp({ quality: 75 }).toBuffer();
 }

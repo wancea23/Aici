@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import sharp from "sharp";
-import { applyBlur } from "../../src/features/photos/face-blur";
+import { applyBlur, decodeYuNet } from "../../src/features/photos/face-blur";
 import type { Box } from "../../src/features/photos/tiles";
 
 const WIDTH = 40;
@@ -111,6 +111,37 @@ test("an out-of-bounds box rejects instead of silently doing the wrong thing", a
   // real; this proves applyBlur doesn't quietly misbehave if some future caller doesn't.
   const box: Box = { left: WIDTH - 2, top: HEIGHT - 2, width: 10, height: 10 };
   await assert.rejects(() => applyBlur(input, [box]));
+});
+
+test("decodeYuNet maps stride predictions back to image coordinates and filters low scores", () => {
+  // 32x32 padded grid at stride 16 -> 2x2 cells; place one strong detection at (r=1, c=1)
+  // and one weak one below threshold at (r=0, c=0).
+  const cls = new Float32Array([0.2, 0, 0, 0.9]);
+  const obj = new Float32Array([0.2, 0, 0, 0.9]);
+  // (r=1, c=1) at stride 16 with offset (0.5, 0.5) -> center (24, 24), w=h=exp(0)*16=16.
+  // With scale=0.5 that maps to center (48, 48), w=h=32 -> [32, 32, 32, 32] (at padFactor=0).
+  const bbox = new Float32Array([
+    0, 0, 0, 0,
+    0, 0, 0, 0,
+    0, 0, 0, 0,
+    0.5, 0.5, 0, 0,
+  ]);
+  const boxes = decodeYuNet(
+    [{ stride: 16, cls, obj, bbox }],
+    32,
+    32,
+    0.5,
+    100,
+    100,
+    0.6,
+    0
+  );
+  assert.equal(boxes.length, 1);
+  assert.deepEqual(
+    { left: boxes[0].left, top: boxes[0].top, width: boxes[0].width, height: boxes[0].height },
+    { left: 32, top: 32, width: 32, height: 32 }
+  );
+  assert.ok(Math.abs(boxes[0].score - 0.9) < 1e-5);
 });
 
 function extractRegion(
