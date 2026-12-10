@@ -2,6 +2,7 @@ import type postgres from "postgres";
 import { withAccess } from "@/server/db/access";
 import { decryptText } from "@/server/security/crypto";
 import { staffEmails } from "@/features/staff/accounts";
+import { parseStoredLocation } from "@/features/reports/location";
 import { shortCache } from "@/server/short-cache";
 
 export type ReportEvent = {
@@ -23,6 +24,8 @@ export type Report = {
   status: string;
   lat: number;
   lng: number;
+  // staff only: true when lat/lng came from the encrypted exact location, false for older rows
+  exactLocation?: boolean;
   created_at: string;
   // reports grouped under this one, oldest first
   members: string[];
@@ -162,18 +165,23 @@ export async function listReports(limit = 100): Promise<Report[]> {
 
   // Plain objects with a string date, so they can be handed to client components.
   return rows.map((r) => {
-    let description = "";
+    const description = readDescription(r.id, r.description);
     let lat: number = r.lat;
     let lng: number = r.lng;
-    try {
-      description = decryptText(r.description, `report:${r.id}:description`);
-      // Rows from before encryption have no location yet and use the point in geom.
-      if (r.location) {
-        [lat, lng] = decryptText(r.location, `report:${r.id}:location`).split(",").map(Number);
+    let exactLocation = false;
+    // Rows from before encryption have no location yet and use the rounded point in geom.
+    if (r.location) {
+      try {
+        const parsed = parseStoredLocation(decryptText(r.location, `report:${r.id}:location`));
+        if (parsed) {
+          lat = parsed.lat;
+          lng = parsed.lng;
+          exactLocation = true;
+        }
+      } catch (err) {
+        // One broken row shouldn't take the whole panel down.
+        console.error("could not decrypt report location", r.id, err);
       }
-    } catch (err) {
-      // One broken row shouldn't take the whole panel down.
-      console.error("could not decrypt report", r.id, err);
     }
     return {
       id: r.id,
@@ -182,6 +190,7 @@ export async function listReports(limit = 100): Promise<Report[]> {
       status: r.status,
       lat,
       lng,
+      exactLocation,
       created_at: new Date(r.created_at).toISOString(),
       members: r.members,
       events: readEvents(r.events, authors),
