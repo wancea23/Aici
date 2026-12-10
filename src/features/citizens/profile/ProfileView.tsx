@@ -2,6 +2,8 @@ import LogoutButton from "@/ui/LogoutButton";
 import SiteHeader from "@/ui/SiteHeader";
 import SiteFooter from "@/ui/SiteFooter";
 import AccountData from "@/features/citizens/AccountData";
+import TwoFactorPanel from "@/features/two-factor/TwoFactorPanel";
+import type { TwoFactorStatus } from "@/features/two-factor/store";
 import { civicScore } from "@/features/citizens/civic-score";
 import type { CitizenReport } from "@/features/reports/queries";
 import ProfileHub from "@/features/citizens/profile/ProfileHub";
@@ -13,7 +15,17 @@ const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
 // The citizen's profile, from the Command Hub mockup but with every repeated piece cut: the
 // level lives only in the profile card, the counts only in the status chips. Gets everything
 // as props, so the page only loads the data.
-export default function ProfileView({ email, reports, now }: { email: string; reports: CitizenReport[]; now: number }) {
+export default function ProfileView({
+  email,
+  reports,
+  twoFactor,
+  now,
+}: {
+  email: string;
+  reports: CitizenReport[];
+  twoFactor: TwoFactorStatus;
+  now: number;
+}) {
   const score = civicScore(reports);
   const unreadNotes = reports.some((r) => r.events.some((e) => e.note && now - new Date(e.at).getTime() < WEEK_MS));
 
@@ -47,6 +59,9 @@ export default function ProfileView({ email, reports, now }: { email: string; re
                 to="/"
                 className={`h-8 rounded-lg px-3 text-xs font-semibold transition-colors ${ghostButton}`}
               />
+            </div>
+            <div className="mt-5 border-t border-slate-100 pt-5 dark:border-slate-700/50">
+              <TwoFactorPanel api="/api/citizen/2fa" status={twoFactor} look="citizen" />
             </div>
             <AccountData />
           </section>

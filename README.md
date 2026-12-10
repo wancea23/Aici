@@ -25,6 +25,8 @@ https://github.com/user-attachments/assets/2431f0ec-a464-440a-950f-7d4c0c04a788
 - MapLibre GL for the map, with OpenFreeMap tiles
 - Login for staff and citizens: Argon2id password hashing (@node-rs/argon2) and an ALTCHA proof
   of work against password guessing and bots
+- Optional two-step sign in with an authenticator app (TOTP, RFC 6238, written with node:crypto),
+  qr for the setup QR code
 - nodemailer to send the sign up emails over SMTP with TLS
 - node:test with tsx for the tests, ESLint 9 for linting
 
@@ -94,7 +96,8 @@ City hall staff sign in at `/login` with their email and password.
 
 3. Invite the rest of the team from `/admin`. The page gives you a link to pass on. An
    invitation lasts 48 hours. The admin can also make a password reset link (valid 15
-   minutes), ask for a new password, change roles and deactivate accounts.
+   minutes), ask for a new password, change roles and deactivate accounts. For someone who
+   lost both the phone and the backup codes, it can also turn off their two-step sign in.
 
 Operators see the panel and change report status. Admins can also manage staff and read the
 audit log.
@@ -161,7 +164,7 @@ exact location, each with AES-256-GCM and bound to its own report. The key lives
 never in the database, so a dump, a backup or an SQL injection only yields ciphertext. The
 database itself keeps the location rounded to about 100 m.
 
-Staff login follows `research/c5_auth_design_report.md`, without the second factor. Passwords
+Staff login follows `research/c5_auth_design_report.md`. Passwords
 are at least 15 characters, checked against known breaches through the Have I Been Pwned
 range API, and stored as Argon2id hashes of an HMAC with a secret pepper. Sessions live in
 the database, which keeps only a SHA-256 of the cookie token. A session ends after 30 minutes
@@ -172,6 +175,18 @@ own origin. Repeated failures slow down instead of locking the account, and afte
 failures the login form asks for an ALTCHA proof of work. Staff join by invitation only, and
 every sign in, account change and report status change is written to an audit log that the
 database refuses to edit or delete.
+
+Both kinds of account can turn on two-step sign in (2FA) from their account page: after the
+password, the login asks for the 6 digit code of an authenticator app such as Microsoft
+Authenticator or Google Authenticator (TOTP, RFC 6238: SHA-1, 30 seconds, one step of clock
+drift either way). Turning it on asks for the password again and the first code from the app,
+then shows 10 one-time backup codes once; turning it off asks for the password and a code.
+The secret is encrypted like the citizen data and bound to its account, the backup codes are
+kept only as SHA-256 hashes, and each app code works once (the last used 30 second step is
+saved). Between the password and the code the browser holds only a 5 minute challenge cookie,
+never a session. Wrong codes slow down per account and a right password doesn't reset that
+counter. Turning it on signs out the other devices, and the owner gets an email when it is
+turned on or off. The code is in `src/features/two-factor` and `src/server/security/totp.ts`.
 
 Citizen accounts have their own tables and their own cookie, so a citizen session can never
 open a staff page. They use the same hashing, breach check, throttling and origin checks as

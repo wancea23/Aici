@@ -2,13 +2,15 @@
 
 import { useCallback, useState } from "react";
 import { useRouter } from "next/navigation";
-import { ArrowRight, Eye, EyeOff } from "lucide";
+import { ArrowRight, Eye, EyeOff, Smartphone } from "lucide";
 import AltchaWidget from "@/ui/AltchaWidget";
 import Icon from "@/ui/Icon";
 import { sendJson } from "@/ui/api";
-import { inputClass, labelClass, primaryButton } from "@/ui/themed-styles";
+import { inputClass, labelClass, linkClass, primaryButton } from "@/ui/themed-styles";
 
 // Both logins use it: staff post to /api/auth/login, citizens to /api/citizen/login.
+// An account with two-step sign in answers { twoFactor: true }, then the form asks for the
+// code from the authenticator app and sends it to the same address + "/code".
 export default function LoginForm({
   next,
   endpoint = "/api/auth/login",
@@ -28,11 +30,18 @@ export default function LoginForm({
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [reveal, setReveal] = useState(false);
+  const [step, setStep] = useState<"password" | "code">("password");
+  const [code, setCode] = useState("");
 
   const onAltcha = useCallback((payload: string | null) => {
     setAltcha(payload);
     if (payload) setError(null);
   }, []);
+
+  function signedIn(to: string) {
+    router.push(to);
+    router.refresh();
+  }
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
@@ -41,18 +50,88 @@ export default function LoginForm({
 
     setBusy(true);
     const res = await sendJson(endpoint, { email, password, next, altcha: altcha ?? undefined });
-    if (res.ok && res.data.next) {
-      router.push(res.data.next);
-      router.refresh();
-      return;
-    }
+    if (res.ok && res.data.next) return signedIn(res.data.next);
     setBusy(false);
+    if (res.ok && res.data.twoFactor) {
+      setPassword("");
+      return setStep("code");
+    }
     setError(res.data.error ?? "A apărut o eroare.");
     if (res.data.challenge) setChallenge(true);
     if (challenge || res.data.challenge) {
       setAltcha(null);
       setWidgetKey((k) => k + 1);
     }
+  }
+
+  async function submitCode(e: React.FormEvent) {
+    e.preventDefault();
+    setError(null);
+    setBusy(true);
+    const res = await sendJson(`${endpoint}/code`, { code, next });
+    if (res.ok && res.data.next) return signedIn(res.data.next);
+    setBusy(false);
+    setCode("");
+    setError(res.data.error ?? "A apărut o eroare.");
+    // the 5 minutes ran out, so the password has to be typed again
+    if (res.data.restart) setStep("password");
+  }
+
+  if (step === "code") {
+    return (
+      <form onSubmit={submitCode} className="flex flex-col gap-space-md">
+        <div className="flex items-start gap-3 rounded-xl bg-surface-container-low p-4">
+          <Icon node={Smartphone} className="mt-0.5 h-5 w-5 shrink-0 text-primary" />
+          <p className="font-body-sm text-body-sm text-on-surface-variant">
+            Contul are verificarea în doi pași. Deschide aplicația de autentificare (de exemplu
+            Microsoft Authenticator) și scrie codul de 6 cifre de la <strong className="text-on-surface">Aici</strong>.
+          </p>
+        </div>
+
+        <div className="flex flex-col gap-1.5">
+          <label htmlFor="code" className={labelClass}>
+            Codul din aplicație
+          </label>
+          <input
+            id="code"
+            inputMode="text"
+            autoComplete="one-time-code"
+            autoFocus
+            required
+            maxLength={32}
+            placeholder="123456"
+            value={code}
+            onChange={(e) => setCode(e.target.value)}
+            className={`${inputClass} font-mono tracking-[0.3em]`}
+          />
+          <p className="font-body-sm text-body-sm text-outline">
+            Ai pierdut telefonul? Scrie unul dintre codurile de rezervă primite la activare.
+          </p>
+        </div>
+
+        {error && (
+          <p role="alert" className="font-body-sm text-body-sm text-error">
+            {error}
+          </p>
+        )}
+
+        <button type="submit" disabled={busy} className={`${primaryButton} flex items-center justify-center gap-space-xs`}>
+          <span>{busy ? "Se verifică..." : "Confirmă"}</span>
+          {!busy && <Icon node={ArrowRight} className="h-[18px] w-[18px]" />}
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            setStep("password");
+            setCode("");
+            setError(null);
+          }}
+          className={`${linkClass} self-start py-1`}
+        >
+          Înapoi la parolă
+        </button>
+      </form>
+    );
   }
 
   return (

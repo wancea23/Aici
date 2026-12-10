@@ -7,11 +7,14 @@ import { secondaryButton } from "@/ui/themed-styles";
 import { requireStaffPage } from "@/features/staff/dal";
 import { roleLabels } from "@/features/staff/accounts";
 import { initials } from "@/ui/format";
+import TwoFactorPanel from "@/features/two-factor/TwoFactorPanel";
+import { twoFactorStatus } from "@/features/two-factor/store";
 
 export const metadata: Metadata = { title: "Contul meu" };
 
 export default async function AccountPage() {
   const { user } = await requireStaffPage("/account");
+  const twoFactor = await twoFactorStatus("staff", user.id);
 
   return (
     <StaffShell user={user} title="Contul meu">
@@ -45,6 +48,10 @@ export default async function AccountPage() {
           <Icon node={KeyRound} className="h-4 w-4" />
           Schimbă parola
         </Link>
+      </section>
+
+      <section className="mx-auto mt-5 max-w-2xl rounded-xl border border-outline-variant/60 bg-surface-container-lowest p-5 shadow-sm">
+        <TwoFactorPanel api="/api/auth/2fa" status={twoFactor} look="staff" />
       </section>
     </StaffShell>
   );
