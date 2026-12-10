@@ -39,6 +39,8 @@ export type MapReport = Pick<Report, "id" | "category" | "status" | "lat" | "lng
   // a group is one pin: staff get the ids grouped under it, the public map only the count
   members?: string[];
   count?: number;
+  // staff only: true when lat/lng came from the encrypted exact location, false for older rows
+  exactLocation?: boolean;
 };
 
 type SpotEntry = {
@@ -146,7 +148,7 @@ export default function ReportsMap({ reports, selection, onPick, photos = true, 
           onPick(r.id);
         });
         const marker = new maplibregl.Marker({ element: el, anchor: "bottom" }).setLngLat([spot.lng, spot.lat]);
-        if (popups) marker.setPopup(createReportPopup(r, photos));
+        if (popups) marker.setPopup(createReportPopup(r, photos, approximate));
         spotMap.set(spot.key, { spot, marker, stack: null });
       } else {
         const { el, button } = stackPin(spot);

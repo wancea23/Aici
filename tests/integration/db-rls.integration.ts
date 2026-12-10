@@ -25,6 +25,7 @@ const load = {
   duplicates: () => import("../../src/features/reports/duplicates"),
   rateLimit: () => import("../../src/server/security/rate-limit"),
   cells: () => import("../../src/features/reports/cells"),
+  queries: () => import("../../src/features/reports/queries"),
 };
 
 let citizenA = "";
@@ -374,5 +375,40 @@ test("A06 & A07: atomic hitFree() caps anonymous free slots under burst without 
     assert.equal(row.attempts, 11, "counter must stop climbing once past challengeAfter");
   } finally {
     await clearLimit(rule, id);
+  }
+});
+
+test("A01: listReports decrypts exact coordinates for staff while listPublicReports stays rounded", async () => {
+  const { default: sql } = await load.owner();
+  const { listReports, listPublicReports } = await load.queries();
+
+  const legacyId = randomUUID();
+  await sql`
+    insert into reports (id, category, description, location, status, geom)
+    values (${legacyId}, 'groapa', '', '', 'nou', ST_SetSRID(ST_MakePoint(28.841, 47.031), 4326))
+  `;
+
+  try {
+    const staffReports = await listReports(100);
+    const staffExact = staffReports.find((r) => r.id === openReportA);
+    assert.ok(staffExact, "staff listReports should include seeded open report");
+    assert.equal(staffExact.lat, 47.0245);
+    assert.equal(staffExact.lng, 28.8322);
+    assert.equal(staffExact.exactLocation, true);
+
+    const staffLegacy = staffReports.find((r) => r.id === legacyId);
+    assert.ok(staffLegacy, "staff listReports should include legacy row without encrypted location");
+    assert.equal(staffLegacy.lat, 47.031);
+    assert.equal(staffLegacy.lng, 28.841);
+    assert.equal(staffLegacy.exactLocation, false);
+
+    const publicReports = await listPublicReports(false, 100);
+    const pub = publicReports.find((r) => r.id === openReportA);
+    assert.ok(pub, "public listPublicReports should include seeded open report");
+    assert.equal(pub.lat, 47.025);
+    assert.equal(pub.lng, 28.832);
+    assert.equal("exactLocation" in pub, false);
+  } finally {
+    await sql`delete from reports where id = ${legacyId}`;
   }
 });

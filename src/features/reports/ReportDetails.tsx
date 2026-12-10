@@ -1,10 +1,11 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { CalendarClock, Fingerprint, Info } from "lucide";
+import { CalendarClock, Check, Copy, ExternalLink, Fingerprint, Info, MapPin } from "lucide";
 import Icon from "@/ui/Icon";
 import type { Report } from "@/features/reports/queries";
+import { formatCoords, googleMapsUrl, openStreetMapUrl } from "@/features/reports/location";
 import ReportTimeline from "@/features/reports/ReportTimeline";
 import { inputClass, labelClass, primaryButton } from "@/ui/themed-styles";
 import { statusLabels, statuses } from "@/features/reports/validation";
@@ -16,7 +17,7 @@ const textareaClass =
   "w-full resize-y rounded-lg border-none bg-surface-container-low px-space-md py-2.5 text-body-md text-on-surface " +
   "placeholder:text-outline outline-none transition-all focus:bg-surface-container-lowest focus:ring-4 focus:ring-primary/10";
 
-// Opens under the picked card in the panel: the deadline, the history and the answer form.
+// Opens under the picked card in the panel: deadline, exact location, photo proof, history and answer form.
 export default function ReportDetails({ report }: { report: Report }) {
   const deadline = answerDeadline(report.created_at, report.status);
   const late = deadline !== null && deadline.daysLeft < 0;
@@ -37,6 +38,7 @@ export default function ReportDetails({ report }: { report: Report }) {
           </div>
         </div>
       )}
+      <ExactLocation lat={report.lat} lng={report.lng} exact={report.exactLocation !== false} />
       {report.photo && <PhotoProof photo={report.photo} />}
       <div>
         <p className="mb-2 font-label-md text-label-md uppercase tracking-wider text-on-surface-variant">Istoric</p>
@@ -44,6 +46,70 @@ export default function ReportDetails({ report }: { report: Report }) {
       </div>
       {/* a fresh form once the saved change comes back from the server */}
       <StatusForm key={`${report.status}:${report.events.length}`} report={report} />
+    </div>
+  );
+}
+
+// Staff-only exact coordinates decrypted from reports.location, with one-click copy and map links.
+function ExactLocation({ lat, lng, exact }: { lat: number; lng: number; exact: boolean }) {
+  const [copied, setCopied] = useState(false);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const coords = formatCoords(lat, lng);
+
+  useEffect(() => {
+    return () => {
+      if (timer.current) clearTimeout(timer.current);
+    };
+  }, []);
+
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(coords);
+      setCopied(true);
+      if (timer.current) clearTimeout(timer.current);
+      timer.current = setTimeout(() => setCopied(false), 2000);
+    } catch {
+      // Clipboard API may be unavailable on non-HTTPS origins; coordinates remain selectable.
+    }
+  }
+
+  return (
+    <div className="flex items-start gap-3 rounded-lg bg-surface-container-low px-3 py-2.5 font-body-sm text-body-sm text-on-surface">
+      <Icon node={MapPin} className="mt-0.5 h-5 w-5 shrink-0" />
+      <div className="min-w-0 flex-1">
+        <p className="font-medium">
+          {exact ? "Locație exactă" : "Locație aproximativă (sesizare veche)"}
+        </p>
+        <p className="mt-0.5 select-all font-mono text-xs text-on-surface-variant">{coords}</p>
+        <div className="mt-2 flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={copy}
+            className="inline-flex items-center gap-1.5 rounded-md border border-outline-variant/60 bg-surface-container-lowest px-2.5 py-1 text-xs font-medium text-on-surface transition-colors hover:border-outline hover:bg-surface-container focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+          >
+            <Icon node={copied ? Check : Copy} className="h-3.5 w-3.5" />
+            {copied ? "Copiat" : "Copiază"}
+          </button>
+          <a
+            href={googleMapsUrl(lat, lng)}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1.5 rounded-md border border-outline-variant/60 bg-surface-container-lowest px-2.5 py-1 text-xs font-medium text-primary transition-colors hover:border-primary/40 hover:bg-surface-container focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+          >
+            <Icon node={ExternalLink} className="h-3.5 w-3.5" />
+            Google Maps
+          </a>
+          <a
+            href={openStreetMapUrl(lat, lng)}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1.5 rounded-md border border-outline-variant/60 bg-surface-container-lowest px-2.5 py-1 text-xs font-medium text-primary transition-colors hover:border-primary/40 hover:bg-surface-container focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+          >
+            <Icon node={ExternalLink} className="h-3.5 w-3.5" />
+            OpenStreetMap
+          </a>
+        </div>
+      </div>
     </div>
   );
 }

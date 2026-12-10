@@ -1,7 +1,8 @@
 import * as maplibregl from "maplibre-gl";
-import { ArrowLeft, ChevronLeft, ChevronRight, createElement, X, type IconNode } from "lucide";
+import { ArrowLeft, ChevronLeft, ChevronRight, createElement, ExternalLink, MapPin, X, type IconNode } from "lucide";
 import type { MapReport } from "@/features/map/ReportsMap";
 import { spotSummary, type Spot } from "@/features/map/spots";
+import { formatCoords, googleMapsUrl } from "@/features/reports/location";
 import {
   categoryIcons,
   categoryLabels,
@@ -66,13 +67,14 @@ function uiIcon(node: IconNode, attrs: Record<string, string | number>) {
 }
 
 // Single-report popup: filled on first open so photos only load when someone inspects the pin.
-export function createReportPopup(r: MapReport, photos: boolean) {
+// Defaults to approximate=true (fail-closed) so public map popups never show exact coordinates.
+export function createReportPopup(r: MapReport, photos: boolean, approximate = true) {
   const card = new maplibregl.Popup({
     maxWidth: "none",
     closeButton: false,
     offset: singlePinOffsets,
   });
-  card.once("open", () => card.setDOMContent(photos ? staffCard(r, "w-64") : publicCard(r, "w-64")));
+  card.once("open", () => card.setDOMContent(photos ? staffCard(r, "w-64", approximate) : publicCard(r, "w-64")));
   return card;
 }
 
@@ -177,6 +179,10 @@ export function createStackPopup({
     );
     if (approximate) {
       headingWrap.append(line("mt-0.5 text-[11px] leading-tight text-slate-500", "Locație aproximativă, cam 100 m"));
+    } else {
+      headingWrap.append(
+        line("mt-0.5 font-mono text-[11px] leading-tight text-slate-500", formatCoords(spot.lat, spot.lng))
+      );
     }
 
     const closeBtn = iconButton("Închide", closePopup, "-mr-1 -mt-0.5 h-7 w-7 text-slate-400 hover:bg-slate-200/70 hover:text-slate-700");
@@ -379,7 +385,7 @@ export function createStackPopup({
     controls.append(counter, prev, next, closeBtn);
     nav.append(back, controls);
 
-    const card = photos ? staffCard(report, "w-full") : publicCard(report, "w-full");
+    const card = photos ? staffCard(report, "w-full", approximate) : publicCard(report, "w-full");
     frag.append(nav, card);
     root.replaceChildren(frag);
   }
@@ -480,7 +486,7 @@ function iconButton(
   return btn;
 }
 
-function staffCard(r: MapReport, widthClass: string) {
+function staffCard(r: MapReport, widthClass: string, approximate = true) {
   const el = document.createElement("div");
   el.className = widthClass;
 
@@ -514,7 +520,37 @@ function staffCard(r: MapReport, widthClass: string) {
   }
   const group = groupNote(r, r.description ? "px-3.5 pb-3" : "px-3.5 py-3");
   if (group) el.append(group);
+  if (!approximate) {
+    el.append(locationBar(r));
+  }
   return el;
+}
+
+// Staff-only coordinate footer on map popups. Never rendered when approximate=true (public map).
+function locationBar(r: MapReport) {
+  const bar = document.createElement("div");
+  bar.className =
+    "flex flex-wrap items-center justify-between gap-x-2 gap-y-1 border-t border-slate-100 bg-slate-50/70 px-3 py-2 text-[11px]";
+
+  const coordsWrap = document.createElement("span");
+  coordsWrap.className = "inline-flex items-center gap-1 font-mono text-slate-600";
+  coordsWrap.title = r.exactLocation === false ? "Locație aproximativă (sesizare veche)" : "Locație exactă";
+  coordsWrap.append(
+    uiIcon(MapPin, { class: "h-3.5 w-3.5 flex-none text-slate-400" }),
+    document.createTextNode(formatCoords(r.lat, r.lng))
+  );
+
+  const link = document.createElement("a");
+  link.href = googleMapsUrl(r.lat, r.lng);
+  link.target = "_blank";
+  link.rel = "noopener noreferrer";
+  link.className = "inline-flex flex-none items-center gap-1 font-semibold text-teal-700 hover:text-teal-800 hover:underline";
+  link.title = "Deschide în Google Maps";
+  link.addEventListener("click", (e) => e.stopPropagation());
+  link.append(document.createTextNode("Google Maps"), uiIcon(ExternalLink, { class: "h-3 w-3" }));
+
+  bar.append(coordsWrap, link);
+  return bar;
 }
 
 // The public card: what, how far along, and when. No photo and no description.
