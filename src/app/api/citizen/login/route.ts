@@ -7,6 +7,7 @@ import { verifyAltcha } from "@/server/security/altcha";
 import { burnPasswordCheck, hashPassword, needsRehash, verifyPassword } from "@/server/security/password";
 import { auditCitizen, findCitizenByEmail, findPendingSignup, rehashCitizenPassword } from "@/features/citizens/accounts";
 import { startCitizenSession } from "@/features/citizens/session";
+import { startLoginChallenge } from "@/features/two-factor/challenge";
 import { safeNext } from "@/server/http/redirect";
 import { emailIndex } from "@/server/security/crypto";
 import { safeRoute } from "@/server/http/safe-route";
@@ -67,6 +68,14 @@ async function handlePost(req: Request) {
   await clearLimit(rules.citizenLoginAccount, accountKey);
   if (needsRehash(user.password_hash)) {
     await rehashCitizenPassword(user.id, await hashPassword(password));
+  }
+
+  // With two-step sign in on, the right password only opens the second step: the form asks
+  // for the code from the app, which goes to /api/citizen/login/code.
+  if (user.two_factor) {
+    await startLoginChallenge("citizen", user.id);
+    await auditCitizen("citizen.login_password", "success", user.id);
+    return json({ twoFactor: true });
   }
 
   await startCitizenSession(user.id);

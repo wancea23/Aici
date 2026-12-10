@@ -111,6 +111,26 @@ export function passwordChangedMail(email: string, base: string): Mail {
   };
 }
 
+// Sent when two-step sign in is turned on or off, so the owner notices if it wasn't them.
+export function twoFactorMail(email: string, on: boolean, staff: boolean, base: string): Mail {
+  return {
+    to: email,
+    subject: on ? "Verificarea în doi pași a fost activată" : "Verificarea în doi pași a fost dezactivată",
+    text: [
+      "Bună ziua,",
+      "",
+      on
+        ? `Pentru contul Aici cu adresa ${email} a fost activată verificarea în doi pași. De acum, la conectare cerem și codul din aplicația de autentificare.`
+        : `Pentru contul Aici cu adresa ${email} a fost dezactivată verificarea în doi pași. De acum contul se deschide doar cu parola.`,
+      staff
+        ? "Dacă nu ai fost tu, anunță imediat administratorul și cere un link de resetare a parolei."
+        : `Dacă nu ai fost tu, schimbă imediat parola: ${base}/forgot-password`,
+      "",
+      "Echipa Aici",
+    ].join("\n"),
+  };
+}
+
 export type StatusUpdate = {
   category: string;
   // the day of the report, already formatted

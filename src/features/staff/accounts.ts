@@ -16,6 +16,8 @@ export type StaffAccount = {
   role: Role;
   is_active: boolean;
   force_password_reset: boolean;
+  // whether the sign in also asks for a code from an authenticator app
+  two_factor: boolean;
 };
 
 export const roleLabels: Record<Role, string> = {
@@ -25,7 +27,8 @@ export const roleLabels: Record<Role, string> = {
 
 export async function findStaffByEmail(email: string): Promise<StaffAccount | null> {
   const [row] = await sql<StaffAccount[]>`
-    select id, email, password_hash, role, is_active, force_password_reset
+    select id, email, password_hash, role, is_active, force_password_reset,
+           totp_enabled_at is not null as two_factor
     from staff_users where lower(email) = lower(${email})
   `;
   return row ?? null;
@@ -33,7 +36,8 @@ export async function findStaffByEmail(email: string): Promise<StaffAccount | nu
 
 export async function findStaffById(id: string): Promise<StaffAccount | null> {
   const [row] = await sql<StaffAccount[]>`
-    select id, email, password_hash, role, is_active, force_password_reset
+    select id, email, password_hash, role, is_active, force_password_reset,
+           totp_enabled_at is not null as two_factor
     from staff_users where id = ${id}
   `;
   return row ?? null;
@@ -147,7 +151,7 @@ export async function changePassword(userId: string, passwordHash: string) {
   `;
 }
 
-export type StaffAction = "deactivate" | "reactivate" | "role" | "force_reset";
+export type StaffAction = "deactivate" | "reactivate" | "role" | "force_reset" | "reset_2fa";
 
 // Admin changes. Anything that changes what a person may do also ends their sessions.
 export async function applyStaffAction(userId: string, action: StaffAction, role?: Role) {
@@ -165,6 +169,16 @@ export async function applyStaffAction(userId: string, action: StaffAction, role
       case "force_reset":
         await tx`update staff_users set force_password_reset = true, updated_at = now() where id = ${userId}`;
         break;
+      // for someone who lost both the phone and the backup codes: they sign in with the
+      // password again and can turn two-step sign in back on from their own account page
+      case "reset_2fa":
+        await tx`
+          update staff_users
+          set totp_secret = null, totp_enabled_at = null, totp_last_step = null,
+              recovery_codes = '{}', updated_at = now()
+          where id = ${userId}
+        `;
+        break;
     }
     if (action !== "reactivate") {
       await tx`delete from staff_sessions where user_id = ${userId}`;
@@ -178,6 +192,7 @@ export type StaffListItem = {
   role: Role;
   isActive: boolean;
   forceReset: boolean;
+  twoFactor: boolean;
   createdAt: string;
   lastLogin: string | null;
 };
@@ -185,6 +200,7 @@ export type StaffListItem = {
 export async function listStaff(): Promise<StaffListItem[]> {
   const rows = await sql`
     select u.id, u.email, u.role, u.is_active, u.force_password_reset, u.created_at,
+      u.totp_enabled_at is not null as two_factor,
       (select max(a.created_at) from staff_audit_log a
         where a.actor_id = u.id and a.action = 'auth.login' and a.status = 'success') as last_login
     from staff_users u
@@ -196,6 +212,7 @@ export async function listStaff(): Promise<StaffListItem[]> {
     role: r.role,
     isActive: r.is_active,
     forceReset: r.force_password_reset,
+    twoFactor: r.two_factor,
     createdAt: new Date(r.created_at).toISOString(),
     lastLogin: r.last_login ? new Date(r.last_login).toISOString() : null,
   }));

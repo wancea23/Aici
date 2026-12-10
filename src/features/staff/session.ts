@@ -87,6 +87,13 @@ export async function replaceAllSessions(userId: string, client: ClientInfo, kee
   await setSessionCookie(token, expiresAt);
 }
 
+// After two-step sign in is turned on: devices that got in with only the password are signed
+// out, this one stays.
+export async function endOtherStaffSessions(userId: string) {
+  const token = (await cookies()).get(SESSION_COOKIE)?.value ?? "";
+  await sql`delete from staff_sessions where user_id = ${userId} and token_hash <> ${sha256(token)}`;
+}
+
 export async function deleteCurrentSession() {
   const token = (await cookies()).get(SESSION_COOKIE)?.value;
   if (token && tokenShape.test(token)) {

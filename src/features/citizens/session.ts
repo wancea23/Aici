@@ -44,6 +44,13 @@ export async function endCitizenSession() {
   await setCookie("", 0);
 }
 
+// After two-step sign in is turned on: devices that got in with only the password are signed
+// out, this one stays.
+export async function endOtherCitizenSessions(userId: string) {
+  const token = (await cookies()).get(CITIZEN_COOKIE)?.value ?? "";
+  await sql`delete from citizen_sessions where user_id = ${userId} and token_hash <> ${sha256(token)}`;
+}
+
 // Checked against the database on every request, once per render thanks to cache().
 export const currentCitizen = cache(async (): Promise<Citizen | null> => {
   const token = (await cookies()).get(CITIZEN_COOKIE)?.value;

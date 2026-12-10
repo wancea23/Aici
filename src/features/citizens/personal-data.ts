@@ -41,7 +41,13 @@ export type ExportedReport = {
 export type CitizenExport = {
   about: string;
   exported_at: string;
-  account: { email: string; created_at: string; email_verified_at: string };
+  account: {
+    email: string;
+    created_at: string;
+    email_verified_at: string;
+    // when two-step sign in was turned on, or null; the secret and backup codes are never exported
+    two_factor_enabled_at: string | null;
+  };
   sessions: { created_at: string; last_active_at: string; expires_at: string }[];
   reports: ExportedReport[];
 };
@@ -87,8 +93,8 @@ export function shapeReport(row: ReportRow): ExportedReport {
 // reports go through the restricted connection, so row-level security checks it again.
 export async function exportCitizenData(citizenId: string): Promise<CitizenExport> {
   const [[account], sessions, reports] = await Promise.all([
-    sql<{ email: string; created_at: string; email_verified_at: string }[]>`
-      select email, created_at, email_verified_at from citizen_users where id = ${citizenId}
+    sql<{ email: string; created_at: string; email_verified_at: string; totp_enabled_at: string | null }[]>`
+      select email, created_at, email_verified_at, totp_enabled_at from citizen_users where id = ${citizenId}
     `,
     sql<{ created_at: string; last_active_at: string; expires_at: string }[]>`
       select created_at, last_active_at, expires_at from citizen_sessions
@@ -121,6 +127,7 @@ export async function exportCitizenData(citizenId: string): Promise<CitizenExpor
       email: read(account.email, `citizen:${citizenId}:email`),
       created_at: new Date(account.created_at).toISOString(),
       email_verified_at: new Date(account.email_verified_at).toISOString(),
+      two_factor_enabled_at: account.totp_enabled_at ? new Date(account.totp_enabled_at).toISOString() : null,
     },
     sessions: sessions.map((s) => ({
       created_at: new Date(s.created_at).toISOString(),
