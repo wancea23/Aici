@@ -14,16 +14,16 @@ export function fail(
   return json({ error, ...extra }, status, headers);
 }
 
-function waitText(sec: number) {
+export function waitText(sec: number) {
   if (sec < 60) return sec === 1 ? "o secundă" : `${sec} ${sec >= 20 ? "de " : ""}secunde`;
   const min = Math.ceil(sec / 60);
   return min === 1 ? "un minut" : `${min} ${min >= 20 ? "de " : ""}minute`;
 }
 
-export function tooMany(retryAfter: number) {
+export function tooMany(retryAfter: number, message?: string) {
   return fail(
     429,
-    `Prea multe încercări. Mai încearcă peste ${waitText(retryAfter)}.`,
+    message ?? `Prea multe încercări. Mai încearcă peste ${waitText(retryAfter)}.`,
     { retryAfter },
     { "Retry-After": String(retryAfter) }
   );
