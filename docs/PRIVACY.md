@@ -49,6 +49,7 @@ Ce se schimbă dacă platforma va fi preluată de primărie este descris în sec
 | Data creării contului | |
 | Sesiunile active | Un identificator de sesiune (stocat ca hash), momentul creării, ultima activitate și momentul expirării |
 | Verificarea în doi pași, dacă o activați | Cheia secretă a aplicației de autentificare, stocată criptat; data activării; codurile de rezervă, păstrate doar ca hash. Se șterg toate când o dezactivați sau vă ștergeți contul |
+| Conturi sociale conectate (Google, Facebook, GitHub), dacă alegeți să le folosiți | Numele furnizorului, o valoare derivată criptografic (hash cu cheie) a identificatorului de cont și data conectării. Nu stocăm niciodată token-uri de acces OAuth și nu cerem acces la prieteni sau postări |
 
 Nu vă cerem numele, numărul de telefon, adresa de domiciliu sau IDNP-ul.
 
@@ -139,6 +140,9 @@ Acestea nu sunt intenții, ci măsuri implementate:
   fragment al unei amprente criptografice).
 - **Verificarea în doi pași (opțională)**: pe lângă parolă, la conectare se cere un cod de 6
   cifre dintr-o aplicație de autentificare de pe telefon, așa că parola singură nu ajunge.
+- **Conectare cu Google, Facebook sau GitHub fără conflicte (opțională)**: folosește OAuth 2.0 cu
+  PKCE și verificare anti-CSRF; un furnizor nou nu se leagă niciodată automat de un cont existent
+  fără confirmarea proprietarului, iar verificarea în doi pași rămâne obligatorie dacă este activă.
 - **Jurnalul de audit este needitabil**, garantat la nivelul bazei de date.
 
 Nicio măsură tehnică nu oferă o garanție absolută. În cazul unui incident de securitate care

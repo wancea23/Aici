@@ -82,6 +82,13 @@ jobs:
             echo "DATA_ENCRYPTION_KEY=$(node -e 'console.log(require("crypto").randomBytes(32).toString("hex"))')"
             echo "ALTCHA_HMAC_KEY=$(node -e 'console.log(require("crypto").randomBytes(32).toString("hex"))')"
             echo "APP_DB_PASSWORD=$(node -e 'console.log(require("crypto").randomBytes(16).toString("hex"))')"
+            echo "OAUTH_TEST_BASE_URL=http://127.0.0.1:3099"
+            echo "GOOGLE_CLIENT_ID=ci-google-id"
+            echo "GOOGLE_CLIENT_SECRET=ci-google-secret"
+            echo "FACEBOOK_CLIENT_ID=ci-facebook-id"
+            echo "FACEBOOK_CLIENT_SECRET=ci-facebook-secret"
+            echo "GITHUB_CLIENT_ID=ci-github-id"
+            echo "GITHUB_CLIENT_SECRET=ci-github-secret"
           } >> "$GITHUB_ENV"
 
       - name: Initialize PostGIS schema and verify idempotent migrations
@@ -117,6 +124,9 @@ jobs:
 
       - name: Run hybrid report rate-limit integration tests
         run: npm run test:rate-limit
+
+      - name: Run citizen OAuth (Google, Facebook, GitHub) and conflict integration tests
+        run: npm run test:oauth
 
       - name: Run OWASP ZAP passive baseline scan
         uses: zaproxy/action-baseline@de8ad967d3548d44ef623df22cf95c3b0baf8b25 # v0.15.0
