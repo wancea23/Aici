@@ -11,6 +11,7 @@
     "test:db": "tsx --conditions=react-server --test \"tests/integration/db-rls.integration.ts\"",
     "test:http": "tsx --conditions=react-server --test \"tests/integration/http-security.integration.ts\"",
     "test:2fa": "tsx --conditions=react-server --test \"tests/integration/two-factor.integration.ts\"",
+    "test:rate-limit": "tsx --conditions=react-server --test \"tests/integration/report-rate-limit.integration.ts\"",
     "test:live": "tsx --test \"tests/integration/live-smoke.ts\"",
     "db:init": "tsx --conditions=react-server tests/integration/init-db.ts",
     "staff:create": "tsx --conditions=react-server --env-file=.env db/create-staff.ts",

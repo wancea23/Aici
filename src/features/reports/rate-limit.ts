@@ -40,7 +40,7 @@ export async function checkSignedInReportLimit(
   citizenId: string,
   deps: Pick<ReportRateDeps, "peek" | "hit">,
   rules: Pick<ReportRateRules, "ip" | "account"> = reportRateRules
-): Promise<ReportGateResult> {
+): Promise<Exclude<ReportGateResult, { kind: "challenge" }>> {
   const ipState = await deps.peek(rules.ip, ipKey);
   if (ipState.blocked) {
     return { ok: false, kind: "blocked", scope: "ip", retryAfter: ipState.retryAfter };

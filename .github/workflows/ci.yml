@@ -115,6 +115,9 @@ jobs:
       - name: Run two-step sign in (TOTP 2FA) integration tests
         run: npm run test:2fa
 
+      - name: Run hybrid report rate-limit integration tests
+        run: npm run test:rate-limit
+
       - name: Run OWASP ZAP passive baseline scan
         uses: zaproxy/action-baseline@de8ad967d3548d44ef623df22cf95c3b0baf8b25 # v0.15.0
         with:

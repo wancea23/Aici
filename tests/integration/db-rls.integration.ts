@@ -354,3 +354,25 @@ test("A06 & A07: atomic hit() enforces exact burst limit under concurrent reques
     await clearLimit(rule, id);
   }
 });
+
+test("A06 & A07: atomic hitFree() caps anonymous free slots under burst without climbing past challengeAfter + 1", async () => {
+  const { default: sql } = await load.owner();
+  const { hitFree, clearLimit } = await load.rateLimit();
+  const rule = { name: "ci-free-burst-test", windowSec: 60, max: 300, challengeAfter: 10 };
+  const id = `ip-${randomUUID()}`;
+
+  try {
+    const results = await Promise.all(Array.from({ length: 16 }, () => hitFree(rule, id)));
+    const free = results.filter((r) => !r.needsChallenge && !r.blocked).length;
+    const challenged = results.filter((r) => r.needsChallenge && !r.blocked).length;
+    assert.equal(free, 10, "exactly 10 concurrent anonymous requests should pass without ALTCHA");
+    assert.equal(challenged, 6, "remaining 6 concurrent requests should require ALTCHA");
+
+    const [row] = await sql<{ attempts: number }[]>`
+      select attempts from staff_rate_limits where rate_key = ${`${rule.name}:${id}`}
+    `;
+    assert.equal(row.attempts, 11, "counter must stop climbing once past challengeAfter");
+  } finally {
+    await clearLimit(rule, id);
+  }
+});
