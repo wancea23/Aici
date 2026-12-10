@@ -5,12 +5,17 @@ on:
     branches: [main]
   pull_request:
 
-# The job only reads the code. Nothing here can push, comment or touch secrets.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+# The workflow only reads the repository. Nothing here can push, comment, or touch secrets.
 permissions:
   contents: read
 
 jobs:
   check:
+    name: Lint, typecheck, unit tests, audit & build
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -19,7 +24,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           cache: npm
@@ -30,3 +35,100 @@ jobs:
       - run: npm test
       - name: Audit production dependencies
         run: npm audit --omit=dev --audit-level=critical
+      - name: Verify production build
+        env:
+          DATABASE_URL: postgres://aici:aici@127.0.0.1:5432/aici
+          APP_URL: http://127.0.0.1:3000
+        run: npm run build
+
+  integration:
+    name: PostGIS RLS, HTTP security & OWASP ZAP baseline
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgis/postgis:16-3.4
+        env:
+          POSTGRES_USER: aici
+          POSTGRES_PASSWORD: aici
+          POSTGRES_DB: aici
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U aici -d aici"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgres://aici:aici@127.0.0.1:5432/aici
+      APP_URL: http://127.0.0.1:3000
+      BASE_URL: http://127.0.0.1:3000
+      PUBLIC_DETAILS: "true"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+
+      # Fresh random ephemeral keys per CI run (never stored in the repo or shared with prod).
+      - name: Generate ephemeral CI secrets
+        run: |
+          {
+            echo "STAFF_PASSWORD_PEPPER=$(node -e 'console.log(require("crypto").randomBytes(32).toString("hex"))')"
+            echo "DATA_ENCRYPTION_KEY=$(node -e 'console.log(require("crypto").randomBytes(32).toString("hex"))')"
+            echo "ALTCHA_HMAC_KEY=$(node -e 'console.log(require("crypto").randomBytes(32).toString("hex"))')"
+            echo "APP_DB_PASSWORD=$(node -e 'console.log(require("crypto").randomBytes(16).toString("hex"))')"
+          } >> "$GITHUB_ENV"
+
+      - name: Initialize PostGIS schema and verify idempotent migrations
+        run: |
+          npm run db:init
+          npx tsx --conditions=react-server db/migrate.ts
+          npx tsx --conditions=react-server db/migrate.ts
+
+      - name: Run PostGIS DB and Row-Level Security integration tests
+        run: npm run test:db
+
+      - name: Build and start production server
+        run: |
+          npm run build
+          nohup npx next start -H 127.0.0.1 -p 3000 </dev/null >/tmp/aici-server.log 2>&1 &
+          echo $! > /tmp/aici-server.pid
+          for i in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:3000/api/auth/altcha >/dev/null; then
+              echo "Server is ready."
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "Server failed to start within 60s:"
+          cat /tmp/aici-server.log
+          exit 1
+
+      - name: Run live HTTP, API, and upload security integration tests
+        run: npm run test:http
+
+      - name: Run OWASP ZAP passive baseline scan
+        uses: zaproxy/action-baseline@de8ad967d3548d44ef623df22cf95c3b0baf8b25 # v0.15.0
+        with:
+          target: http://127.0.0.1:3000
+          rules_file_name: .github/zap-rules.tsv
+          cmd_options: "-I -m 2"
+          fail_action: true
+          allow_issue_writing: false
+          artifact_name: zap-baseline-report
+
+      - name: Stop server and dump logs on failure
+        if: always()
+        run: |
+          if [ -f /tmp/aici-server.pid ]; then
+            kill "$(cat /tmp/aici-server.pid)" 2>/dev/null || true
+          fi
+          if [ "${{ job.status }}" != "success" ] && [ -f /tmp/aici-server.log ]; then
+            echo "=== Server log ==="
+            cat /tmp/aici-server.log
+          fi

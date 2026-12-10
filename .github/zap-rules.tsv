@@ -1,0 +1,26 @@
+# OWASP ZAP baseline passive scan rules for Aici CI.
+# Hardened headers and CSP regressions fail the build; verified false positives
+# documented in docs/security/task3-zap-scan.md (section 7) are ignored.
+
+# Regressions that must FAIL CI:
+10038	FAIL	(Content Security Policy (CSP) Header Not Set)
+10055	FAIL	(CSP: Wildcard / unsafe-inline / unsafe-eval)
+10037	FAIL	(Server Leaks Information via "X-Powered-By" HTTP Response Header Field(s))
+10020	FAIL	(Missing Anti-clickjacking Header / X-Frame-Options)
+10021	FAIL	(X-Content-Type-Options Header Missing)
+10010	FAIL	(Cookie No HttpOnly Flag)
+10054	FAIL	(Cookie without SameSite Attribute)
+
+# Verified false positives and HTTP-localhost-only alerts:
+10096	IGNORE	(Timestamp Disclosure - ALTCHA expiresAt and MapLibre constant)
+10044	IGNORE	(Big Redirect Detected - Next.js redirect shell)
+10019	IGNORE	(Content-Type Header Missing - empty 307/308 redirect bodies)
+10111	IGNORE	(Authentication Request Identified - informational)
+10112	IGNORE	(Session Management Response Identified - informational)
+10109	IGNORE	(Modern Web Application - informational)
+10015	IGNORE	(Re-examine Cache-control Directives - static assets)
+10050	IGNORE	(Retrieved from Cache - informational)
+10049	IGNORE	(Storable and Cacheable Content - informational)
+10027	IGNORE	(Information Disclosure - Suspicious Comments in bundled libraries)
+10035	IGNORE	(Strict-Transport-Security Header Not Set - CI target uses plain HTTP localhost)
+10011	IGNORE	(Cookie Without Secure Flag - CI target uses plain HTTP localhost)
