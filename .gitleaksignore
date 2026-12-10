@@ -1,0 +1,6 @@
+# Gitleaks findings checked by hand and known to be harmless.
+# Each line is a finding fingerprint: commit:file:rule:line.
+
+# Made-up invite link in the Stitch design mockups (docs/design/stitch), not a real token.
+93e3e1ad6364886cc47deb2d7a77dc4193cce2e4:docs/design/stitch/staff_administration_audit_log/code.html:generic-api-key:111
+93e3e1ad6364886cc47deb2d7a77dc4193cce2e4:docs/design/stitch/staff_administration_audit_log_dark_mode/code.html:generic-api-key:226
