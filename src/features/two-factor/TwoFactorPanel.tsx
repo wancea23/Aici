@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Check, Copy, Download, ShieldCheck, ShieldOff, Smartphone } from "lucide";
 import Icon from "@/ui/Icon";
@@ -85,10 +86,12 @@ export default function TwoFactorPanel({
   api,
   status,
   look,
+  hasPassword = true,
 }: {
   api: "/api/citizen/2fa" | "/api/auth/2fa";
   status: TwoFactorStatus;
   look: keyof typeof looks;
+  hasPassword?: boolean;
 }) {
   const s = looks[look];
   const router = useRouter();
@@ -178,10 +181,20 @@ export default function TwoFactorPanel({
             autentificare de pe telefon (Microsoft Authenticator, Google Authenticator sau alta).
             Cine îți află parola tot nu poate intra în cont.
           </p>
-          <button type="button" onClick={() => reset("password")} className={s.primary}>
-            <Icon node={Smartphone} className="h-4 w-4" />
-            Activează
-          </button>
+          {hasPassword ? (
+            <button type="button" onClick={() => reset("password")} className={s.primary}>
+              <Icon node={Smartphone} className="h-4 w-4" />
+              Activează
+            </button>
+          ) : (
+            <p className={s.text}>
+              Pentru a activa verificarea în doi pași, setează mai întâi o parolă din{" "}
+              <Link href="/forgot-password" className="font-semibold underline">
+                Ai uitat parola?
+              </Link>
+              .
+            </p>
+          )}
         </>
       )}
 

@@ -3,6 +3,10 @@ import Link from "next/link";
 import { redirect } from "next/navigation";
 import AuthCard from "@/ui/AuthCard";
 import LoginForm from "@/ui/LoginForm";
+import OAuthButtons from "@/features/oauth/OAuthButtons";
+import { oauthErrorMessage } from "@/features/oauth/decision";
+import { configuredProviders, isOAuthProvider } from "@/features/oauth/providers";
+import { currentLoginChallenge } from "@/features/two-factor/challenge";
 import { linkClass } from "@/ui/themed-styles";
 import { currentCitizen } from "@/features/citizens/session";
 import { safeNext } from "@/server/http/redirect";
@@ -12,11 +16,18 @@ export const metadata: Metadata = { title: "Conectare" };
 export default async function CitizenLoginPage({
   searchParams,
 }: {
-  searchParams: Promise<{ next?: string }>;
+  searchParams: Promise<{ next?: string; step?: string; oauth_error?: string; provider?: string }>;
 }) {
-  const next = safeNext((await searchParams).next, "/");
+  const params = await searchParams;
+  const next = safeNext(params.next, "/");
 
   if (await currentCitizen()) redirect(next);
+
+  const hasChallenge = params.step === "code" ? Boolean(await currentLoginChallenge("citizen")) : false;
+  const initialStep = hasChallenge ? "code" : "password";
+  const providers = configuredProviders();
+  const provider = params.provider && isOAuthProvider(params.provider) ? params.provider : undefined;
+  const oauthError = oauthErrorMessage(params.oauth_error, provider);
 
   return (
     <AuthCard
@@ -32,7 +43,8 @@ export default async function CitizenLoginPage({
         </>
       }
     >
-      <LoginForm next={next} endpoint="/api/citizen/login">
+      {initialStep === "password" && <OAuthButtons providers={providers} next={next} error={oauthError} />}
+      <LoginForm next={next} endpoint="/api/citizen/login" initialStep={initialStep}>
         <Link href="/forgot-password" className={`${linkClass} block py-1`}>
           Ai uitat parola?
         </Link>

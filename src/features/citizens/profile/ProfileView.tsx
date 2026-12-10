@@ -2,6 +2,9 @@ import LogoutButton from "@/ui/LogoutButton";
 import SiteHeader from "@/ui/SiteHeader";
 import SiteFooter from "@/ui/SiteFooter";
 import AccountData from "@/features/citizens/AccountData";
+import ConnectedAccountsPanel from "@/features/oauth/ConnectedAccountsPanel";
+import type { OAuthProvider } from "@/features/oauth/providers";
+import type { LinkedIdentity } from "@/features/oauth/store";
 import TwoFactorPanel from "@/features/two-factor/TwoFactorPanel";
 import type { TwoFactorStatus } from "@/features/two-factor/store";
 import { civicScore } from "@/features/citizens/civic-score";
@@ -19,11 +22,19 @@ export default function ProfileView({
   email,
   reports,
   twoFactor,
+  hasPassword,
+  identities,
+  availableProviders,
+  oauthNotice,
   now,
 }: {
   email: string;
   reports: CitizenReport[];
   twoFactor: TwoFactorStatus;
+  hasPassword: boolean;
+  identities: LinkedIdentity[];
+  availableProviders: OAuthProvider[];
+  oauthNotice?: { tone: "ok" | "error"; text: string } | null;
   now: number;
 }) {
   const score = civicScore(reports);
@@ -60,10 +71,20 @@ export default function ProfileView({
                 className={`h-8 rounded-lg px-3 text-xs font-semibold transition-colors ${ghostButton}`}
               />
             </div>
+            {(availableProviders.length > 0 || identities.length > 0 || !hasPassword || oauthNotice) && (
+              <div className="mt-5 border-t border-slate-100 pt-5 dark:border-slate-700/50">
+                <ConnectedAccountsPanel
+                  availableProviders={availableProviders}
+                  identities={identities}
+                  hasPassword={hasPassword}
+                  notice={oauthNotice}
+                />
+              </div>
+            )}
             <div className="mt-5 border-t border-slate-100 pt-5 dark:border-slate-700/50">
-              <TwoFactorPanel api="/api/citizen/2fa" status={twoFactor} look="citizen" />
+              <TwoFactorPanel api="/api/citizen/2fa" status={twoFactor} look="citizen" hasPassword={hasPassword} />
             </div>
-            <AccountData />
+            <AccountData hasPassword={hasPassword} />
           </section>
         </main>
       </div>
