@@ -10,7 +10,7 @@ import { formatDate, initials } from "@/ui/format";
 import type { StaffListItem } from "@/features/staff/accounts";
 
 type Role = StaffListItem["role"];
-type Action = "deactivate" | "reactivate" | "role" | "force_reset" | "reset_link";
+type Action = "deactivate" | "reactivate" | "role" | "force_reset" | "reset_link" | "reset_2fa";
 
 const roleNames: Record<Role, string> = { operator: "Operator", admin: "Administrator" };
 const card = "rounded-xl border border-outline-variant/60 bg-surface-container-lowest shadow-sm";
@@ -26,6 +26,8 @@ const linkField =
 const confirmText: Partial<Record<Action, string>> = {
   deactivate: "Dezactivezi contul? Toate sesiunile lui se închid imediat.",
   force_reset: "Contul va trebui să aleagă o parolă nouă după autentificare. Sesiunile active se închid.",
+  reset_2fa:
+    "Oprești verificarea în doi pași pentru acest cont? Fă asta doar dacă persoana a pierdut telefonul și codurile de rezervă. Sesiunile active se închid.",
 };
 
 function CardTitle({ icon, title, note }: { icon: IconNode; title: string; note: string }) {
@@ -237,6 +239,7 @@ export default function StaffAdmin({ staff, selfId }: { staff: StaffListItem[]; 
                       {m.forceReset && (
                         <span className="mt-1 block text-xs text-amber-800 dark:text-amber-300">parolă nouă cerută</span>
                       )}
+                      {m.twoFactor && <span className="mt-1 block text-xs text-primary">2FA activă</span>}
                     </td>
                     <td className="whitespace-nowrap px-3 py-3 font-mono text-xs text-on-surface-variant">
                       {m.lastLogin ? formatDate(m.lastLogin) : "niciodată"}
@@ -254,6 +257,11 @@ export default function StaffAdmin({ staff, selfId }: { staff: StaffListItem[]; 
                           <button type="button" disabled={busy} onClick={() => act(m, "force_reset")} className={`${small} ${quiet}`}>
                             Cere parolă nouă
                           </button>
+                          {m.twoFactor && (
+                            <button type="button" disabled={busy} onClick={() => act(m, "reset_2fa")} className={`${small} ${quiet}`}>
+                              Oprește 2FA
+                            </button>
+                          )}
                           {m.isActive ? (
                             <button
                               type="button"

@@ -8,6 +8,7 @@ import { verifyAltcha } from "@/server/security/altcha";
 import { burnPasswordCheck, hashPassword, needsRehash, verifyPassword } from "@/server/security/password";
 import { findStaffByEmail } from "@/features/staff/accounts";
 import { startSession } from "@/features/staff/session";
+import { startLoginChallenge } from "@/features/two-factor/challenge";
 import { audit } from "@/server/security/audit";
 import { sha256 } from "@/server/security/tokens";
 import { safeNext } from "@/server/http/redirect";
@@ -73,6 +74,21 @@ async function handlePost(req: Request) {
   if (needsRehash(user.password_hash)) {
     const fresh = await hashPassword(password);
     await sql`update staff_users set password_hash = ${fresh}, updated_at = now() where id = ${user.id}`;
+  }
+
+  // With two-step sign in on, the right password only opens the second step: the form asks
+  // for the code from the app, which goes to /api/auth/login/code.
+  if (user.two_factor) {
+    await startLoginChallenge("staff", user.id);
+    await audit({
+      actorId: user.id,
+      action: "auth.login_password",
+      status: "success",
+      targetType: "staff_user",
+      targetId: user.id,
+      client,
+    });
+    return json({ twoFactor: true });
   }
 
   await startSession(user.id, client);

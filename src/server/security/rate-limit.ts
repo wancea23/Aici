@@ -34,6 +34,11 @@ export const rules = {
   citizenExport: { name: "citizen-export", windowSec: 60 * 60, max: 5 },
   // the delete form asks for the password, so wrong tries slow down like a login
   citizenDelete: { name: "citizen-delete", windowSec: 15 * 60, max: 10, backoffAfter: 3 },
+  // Wrong codes at the second sign in step, per account. A right password doesn't clear it, only
+  // a right code, so someone who knows the password can't reset it by signing in again.
+  twoFactorLogin: { name: "2fa-login", windowSec: 60 * 60, max: 10, backoffAfter: 3 },
+  // Turning two-step sign in on or off asks for the password and a code, wrong tries slow down.
+  twoFactorManage: { name: "2fa-manage", windowSec: 15 * 60, max: 10, backoffAfter: 3 },
 } satisfies Record<string, Rule>;
 
 export type LimitState = { blocked: boolean; retryAfter: number; needsChallenge: boolean };

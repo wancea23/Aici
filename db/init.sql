@@ -296,6 +296,35 @@ create table if not exists citizen_password_resets (
 
 create index if not exists citizen_password_resets_user_idx on citizen_password_resets (user_id);
 
+-- Two-step sign in with an authenticator app, optional, the same columns on both kinds of account.
+-- totp_secret is encrypted by the app (crypto.ts); while totp_enabled_at is still null it belongs
+-- to a setup waiting for its first code. totp_last_step is the last accepted 30 second step, so
+-- each code works once. recovery_codes holds only SHA-256 hashes of the one-time backup codes.
+alter table citizen_users
+  add column if not exists totp_secret text,
+  add column if not exists totp_enabled_at timestamptz,
+  add column if not exists totp_last_step bigint,
+  add column if not exists recovery_codes text[] not null default '{}';
+
+alter table staff_users
+  add column if not exists totp_secret text,
+  add column if not exists totp_enabled_at timestamptz,
+  add column if not exists totp_last_step bigint,
+  add column if not exists recovery_codes text[] not null default '{}';
+
+-- A right password on an account with two-step sign in, waiting for the code from the app.
+-- The cookie holds the token, this table only its hash, like the sessions. Lasts 5 minutes.
+create table if not exists login_challenges (
+  id uuid primary key default gen_random_uuid(),
+  token_hash text not null unique,
+  account_type text not null check (account_type in ('citizen', 'staff')),
+  user_id uuid not null,
+  expires_at timestamptz not null,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists login_challenges_expires_idx on login_challenges (expires_at);
+
 -- The history of a report: each status change and each message from the city hall.
 -- The message is encrypted by the app, the citizen who reported it reads it on /profile.
 create table if not exists report_events (

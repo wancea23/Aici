@@ -9,13 +9,15 @@ import { decryptText, emailIndex, encryptText } from "@/server/security/crypto";
 // is in citizen_users, so nobody gets an account for an address they can't read.
 const SIGNUP_HOURS = 24;
 
-export type CitizenAccount = { id: string; password_hash: string };
+// two_factor: whether the sign in also asks for a code from an authenticator app.
+export type CitizenAccount = { id: string; password_hash: string; two_factor: boolean };
 
 export type Signup = { id: string; email: string; password_hash: string };
 
 export async function findCitizenByEmail(email: string): Promise<CitizenAccount | null> {
   const [row] = await sql<CitizenAccount[]>`
-    select id, password_hash from citizen_users where email_hash = ${emailIndex(email)}
+    select id, password_hash, totp_enabled_at is not null as two_factor
+    from citizen_users where email_hash = ${emailIndex(email)}
   `;
   return row ?? null;
 }
@@ -23,7 +25,8 @@ export async function findCitizenByEmail(email: string): Promise<CitizenAccount 
 // For actions a signed in citizen has to confirm with their password.
 export async function findCitizenById(id: string): Promise<CitizenAccount | null> {
   const [row] = await sql<CitizenAccount[]>`
-    select id, password_hash from citizen_users where id = ${id}
+    select id, password_hash, totp_enabled_at is not null as two_factor
+    from citizen_users where id = ${id}
   `;
   return row ?? null;
 }

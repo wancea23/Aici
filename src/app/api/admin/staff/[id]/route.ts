@@ -14,6 +14,7 @@ const input = z.discriminatedUnion("action", [
   z.object({ action: z.literal("role"), role: z.enum(["operator", "admin"]) }),
   z.object({ action: z.literal("force_reset") }),
   z.object({ action: z.literal("reset_link") }),
+  z.object({ action: z.literal("reset_2fa") }),
 ]);
 
 const logAction = {
@@ -22,6 +23,7 @@ const logAction = {
   role: "staff.role_changed",
   force_reset: "staff.force_reset",
   reset_link: "staff.reset_link",
+  reset_2fa: "staff.2fa_reset",
 } as const;
 
 async function handlePost(req: Request, { params }: { params: Promise<{ id: string }> }) {
