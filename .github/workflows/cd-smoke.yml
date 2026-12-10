@@ -1,0 +1,42 @@
+name: CD Smoke Check
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    # Daily passive check against production at 07:00 UTC.
+    - cron: "0 7 * * *"
+  workflow_dispatch:
+    inputs:
+      target_url:
+        description: "Deployed base URL to verify (read-only)"
+        required: false
+        default: "https://aici-seven.vercel.app"
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    name: Live deployment passive smoke check
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+
+      # Give Vercel time to build and promote main before probing the live URL.
+      - name: Wait for Vercel deployment rollout
+        if: github.event_name == 'push'
+        run: sleep 90
+
+      - name: Run read-only smoke checks against live deployment
+        env:
+          LIVE_URL: ${{ inputs.target_url || 'https://aici-seven.vercel.app' }}
+        run: npm run test:live

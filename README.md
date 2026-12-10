@@ -119,6 +119,11 @@ these emails an hour.
 
    npm test
 
+Unit tests run in memory with no database. Additional integration, security, and live deployment
+smoke suites (`npm run test:db`, `npm run test:http`, `npm run test:live`) and the GitHub Actions
+CI/CD workflows (build check, PostGIS RLS tests, OWASP ZAP baseline, CodeQL, Gitleaks, and
+post-deploy smoke checks) are documented in `docs/CI-CD.md`.
+
 ## Layout
 
 Each feature keeps its screens and its logic in one folder.
