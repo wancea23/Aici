@@ -1,8 +1,10 @@
 "use client";
 
 import dynamic from "next/dynamic";
+import Link from "next/link";
 import { useCallback, useRef, useState } from "react";
 import { Camera, LocateFixed, Send } from "lucide";
+import AltchaWidget from "@/ui/AltchaWidget";
 import Icon from "@/ui/Icon";
 import { inputClass, linkClass, primaryButton, secondaryButton } from "@/ui/themed-styles";
 import { categories, categoryLabels, statusLabels, type Category, type Status } from "@/features/reports/validation";
@@ -59,6 +61,15 @@ export default function ReportForm() {
   const [doneId, setDoneId] = useState<string | null>(null);
   const [duplicates, setDuplicates] = useState<NearbyReport[] | null>(null);
   const [followedId, setFollowedId] = useState<string | null>(null);
+  const [challenge, setChallenge] = useState(false);
+  const [altcha, setAltcha] = useState<string | null>(null);
+  // A solved puzzle works once, so the widget remounts after every attempt.
+  const [widgetKey, setWidgetKey] = useState(0);
+
+  const onAltcha = useCallback((payload: string | null) => {
+    setAltcha(payload);
+    if (payload) setError(null);
+  }, []);
 
   function onPhoto(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0] ?? null;
@@ -120,6 +131,10 @@ export default function ReportForm() {
   }
 
   async function createReport(at: Coords) {
+    if (challenge && !altcha) {
+      setError("Bifează verificarea de mai jos.");
+      return;
+    }
     setBusy(true);
     try {
       const body = new FormData();
@@ -128,11 +143,22 @@ export default function ReportForm() {
       body.set("description", description);
       body.set("lat", String(at.lat));
       body.set("lng", String(at.lng));
+      if (altcha) body.set("altcha", altcha);
 
       const res = await fetch("/api/reports", { method: "POST", body });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error ?? "A apărut o eroare.");
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        if (data.challenge) setChallenge(true);
+        if (challenge || data.challenge) {
+          setAltcha(null);
+          setWidgetKey((k) => k + 1);
+        }
+        throw new Error(data.error ?? "A apărut o eroare.");
+      }
       setDuplicates(null);
+      setChallenge(false);
+      setAltcha(null);
+      setWidgetKey((k) => k + 1);
       setDoneId(data.id);
     } catch (err) {
       setError(err instanceof Error ? err.message : "A apărut o eroare.");
@@ -145,6 +171,7 @@ export default function ReportForm() {
     e.preventDefault();
     setError(null);
     if (!photo) return setError("Adaugă o poză.");
+    if (challenge && !altcha) return setError("Bifează verificarea de mai jos.");
 
     // Still no position: this tap asks again, and the report goes as soon as it comes.
     setBusy(true);
@@ -192,7 +219,23 @@ export default function ReportForm() {
     setDoneId(null);
     setDuplicates(null);
     setFollowedId(null);
+    setChallenge(false);
+    setAltcha(null);
+    setWidgetKey((k) => k + 1);
   }
+
+  const challengeBox = challenge ? (
+    <div className="space-y-2">
+      <AltchaWidget key={widgetKey} onPayload={onAltcha} />
+      <p className="font-body-sm text-body-sm text-on-surface-variant">
+        Pentru a trimite fără verificare de pe o rețea partajată,{" "}
+        <Link href="/sign-in" className={linkClass}>
+          conectează-te în cont
+        </Link>
+        .
+      </p>
+    </div>
+  ) : null;
 
   if (followedId) {
     return (
@@ -259,7 +302,13 @@ export default function ReportForm() {
           ))}
         </ul>
 
-        {error && <p className="font-body-sm text-body-sm text-error">{error}</p>}
+        {challengeBox}
+
+        {error && (
+          <p role="alert" className="font-body-sm text-body-sm text-error">
+            {error}
+          </p>
+        )}
 
         <div className="flex gap-3">
           <button
@@ -367,7 +416,13 @@ export default function ReportForm() {
         />
       </div>
 
-      {error && <p className="font-body-sm text-body-sm text-error">{error}</p>}
+      {challengeBox}
+
+      {error && (
+        <p role="alert" className="font-body-sm text-body-sm text-error">
+          {error}
+        </p>
+      )}
 
       <button
         type="submit"

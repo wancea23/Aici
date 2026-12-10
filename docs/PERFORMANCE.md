@@ -27,9 +27,11 @@ then run through postgres.js against it, and `npm run db:migrate` was run on the
   used by the app and every check read the whole table. Each report now has a `cell` column (its
   rounded map point as one number, filled in by the database) with a plain index on open reports.
   See `src/features/reports/cells.ts`.
-- **Rate limit in one statement** (`hit()` in `rate-limit.ts`) for the report form and the
-  duplicate check: one trip instead of two, and two requests at the same moment can no longer
-  both slip past the limit. The cleanup deletes at most 500 old rows through a new index.
+- **Rate limit in one statement** (`hit()` and `hitFree()` in `rate-limit.ts`) for the report form
+  and the duplicate check: one trip instead of two, and concurrent bursts can no longer slip past
+  either the hard ceilings (`300/hr` per shared IP, `20/hr` per signed-in account) or the `10/hr`
+  free anonymous threshold before ALTCHA. Rejected ALTCHA attempts never touch the shared IP
+  counter. The cleanup deletes at most 500 old rows through a new index.
 - **Fewer trips per request.** `withAccess` sets all row-level security facts in one statement.
   The report and its photo are sent to the database together (still one transaction). The
   session lookup runs while the photo is being cleaned instead of after.
