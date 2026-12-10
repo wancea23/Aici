@@ -1,0 +1,47 @@
+# CI/CD and automated testing
+
+Every pull request and push to `main` runs automated quality, database, HTTP, and security gates on GitHub Actions. All third-party actions are pinned to full commit SHAs (updated weekly by Dependabot) and run with least-privilege permissions (`contents: read`, plus `security-events: write` only for CodeQL SARIF upload).
+
+## Workflows
+
+| Workflow | File | Triggers | What it checks |
+| --- | --- | --- | --- |
+| **CI — check** | `.github/workflows/ci.yml` | PR, push to `main` | `npm ci`, ESLint, `tsc --noEmit`, unit tests (`npm test`), `npm audit --omit=dev --audit-level=critical`, and full `next build`. |
+| **CI — integration** | `.github/workflows/ci.yml` | PR, push to `main` | Spins up an ephemeral `postgis/postgis:16-3.4` container, initializes `db/init.sql`, runs `db/migrate.ts` twice (idempotency), runs PostGIS RLS & concurrency tests (`npm run test:db`), boots `next start`, runs live HTTP/API/upload/encryption tests (`npm run test:http`), and runs an **OWASP ZAP** passive baseline scan (`.github/zap-rules.tsv`). |
+| **Security** | `.github/workflows/security.yml` | PR, push to `main`, weekly Mon 05:00 UTC, manual | **CodeQL** SAST for JavaScript/TypeScript and **Gitleaks** secret scanning over commit history. |
+| **CD Smoke Check** | `.github/workflows/cd-smoke.yml` | Push to `main` (after 90s Vercel rollout), daily 07:00 UTC, manual | Strictly read-only checks against `https://aici-seven.vercel.app` (`npm run test:live`): public page status, security headers & per-request CSP nonces, auth redirects, `/api/reports/nearby` DB health, ALTCHA challenge, and cross-origin CSRF 403. |
+
+## Test suites and OWASP coverage
+
+- **Unit tests (`npm test` — `tests/**/*.test.ts`):** Fast, in-memory, no database required. Covers crypto (A04), auth/CSRF/ALTCHA/CSP (A02/A07), incident error codes (A10), photo magic-byte validation, EXIF stripping & ONNX blur pipeline (A06), SHA-256 fingerprints & `Repr-Digest` (A08), validation & Moldova bounds (A05), map clustering/spots, deadlines, and civic score.
+- **PostGIS & RLS tests (`npm run test:db` — `tests/integration/db-rls.integration.ts`):** Runs against a real PostGIS database. Automates the A01/A05/A08/A09 checks: `app_public` column-level & read-only lockdown, `reports` insert RLS rules (no forged `status`, `duplicate_of`, or `citizen_id`), tenant/staff isolation on `reports`, `report_photos`, and `report_events`, append-only triggers on `report_events` and `staff_audit_log`, `reports.cell` duplicate lookup, and atomic `hit()` rate limiting under burst concurrency. Refuses to run against `neon.tech` unless `ALLOW_NON_LOCAL_DB=true`.
+- **HTTP & API security tests (`npm run test:http` — `tests/integration/http-security.integration.ts`):** Runs against a local production build (`next start`). Verifies hardened headers, unique CSP nonces, no `X-Powered-By`, unauthenticated 307/401 guards, CSRF 403 on `POST /api/reports`, fake-image and out-of-Moldova 400 rejections, end-to-end encrypted report upload (`enc:v1:` at rest, rounded `geom`), `Repr-Digest` download verification, and fail-closed 500 on tampered photo fingerprints.
+- **Live CD smoke tests (`npm run test:live` — `tests/integration/live-smoke.ts`):** Secret-free, read-only checks against the deployed Vercel instance.
+
+## Running locally
+
+```bash
+# Fast unit tests (no database needed)
+npm test
+
+# Read-only smoke check against the live Vercel beta
+npm run test:live
+
+# Full PostGIS + RLS + HTTP tests against local Docker Postgres (db/docker-compose.yml)
+docker compose -f db/docker-compose.yml up -d
+export DATABASE_URL=postgres://aici:aici@127.0.0.1:5432/aici
+export APP_DB_PASSWORD="$(openssl rand -hex 16)"
+export STAFF_PASSWORD_PEPPER="$(openssl rand -hex 32)"
+export DATA_ENCRYPTION_KEY="$(openssl rand -hex 32)"
+export ALTCHA_HMAC_KEY="$(openssl rand -hex 32)"
+npm run db:init
+npx tsx --conditions=react-server db/migrate.ts
+npm run test:db
+```
+
+## Recommended repository settings (owner)
+
+To turn CI from advisory into a real merge gate, enable these two settings in GitHub (`Settings`):
+
+1. **Branches → Branch protection rule for `main`**: require pull requests before merging and require the status checks `Lint, typecheck, unit tests, audit & build`, `PostGIS RLS, HTTP security & OWASP ZAP baseline`, `CodeQL SAST (JS/TS)`, and `Gitleaks secret scan` to pass.
+2. **Code security → Dependabot alerts**: turn on security alerts so advisories surface immediately alongside the weekly Dependabot PRs.
