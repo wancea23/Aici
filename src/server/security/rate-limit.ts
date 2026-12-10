@@ -1,5 +1,6 @@
 import "server-only";
 import sql from "@/server/db/owner";
+import { reportRateRules } from "@/features/reports/rate-limit";
 
 export type Rule = {
   name: string;
@@ -17,9 +18,11 @@ export const rules = {
   loginAccount: { name: "login-account", windowSec: 60 * 60, max: 100, backoffAfter: 5, challengeAfter: 10 },
   password: { name: "password", windowSec: 15 * 60, max: 20, backoffAfter: 3 },
   tokenIp: { name: "token-ip", windowSec: 15 * 60, max: 30 },
-  reportIp: { name: "report-ip", windowSec: 60 * 60, max: 20 },
-  // the duplicate check is public, so it gets a ceiling like the report form
-  nearbyIp: { name: "nearby-ip", windowSec: 60 * 60, max: 60 },
+  reportIp: reportRateRules.ip,
+  reportAccount: reportRateRules.account,
+  reportAnonIp: reportRateRules.anonIp,
+  // the duplicate check is public, so it gets a ceiling proportional to reportIp
+  nearbyIp: reportRateRules.nearbyIp,
   registerIp: { name: "register-ip", windowSec: 60 * 60, max: 20 },
   // so the sign up form can't be used to flood someone's inbox
   registerEmail: { name: "register-email", windowSec: 60 * 60, max: 5 },
@@ -135,6 +138,35 @@ export async function hit(rule: Rule, id: string): Promise<LimitState> {
   await maybeCleanUp();
   // The same ceiling as peek: requests 1 to max pass, the one after is refused.
   return { blocked: row.attempts > rule.max, retryAfter: row.window_left, needsChallenge: false };
+}
+
+// Claims one free slot up to rule.challengeAfter in a single atomic statement.
+// Once the free slots are used, attempts stops climbing (capped at freeLimit + 1) so repeated
+// unchallenged requests cannot inflate the counter, while concurrent bursts still let at most
+// freeLimit requests pass without a challenge.
+export async function hitFree(rule: Rule, id: string): Promise<LimitState> {
+  const freeLimit = rule.challengeAfter ?? rule.max;
+  const [row] = await sql<{ attempts: number; window_left: number }[]>`
+    insert into staff_rate_limits (rate_key, attempts, first_attempt_at, last_attempt_at)
+    values (${rateKey(rule, id)}, 1, now(), now())
+    on conflict (rate_key) do update set
+      attempts = case
+        when staff_rate_limits.first_attempt_at <= now() - ${rule.windowSec}::int * interval '1 second' then 1
+        when staff_rate_limits.attempts <= ${freeLimit} then staff_rate_limits.attempts + 1
+        else staff_rate_limits.attempts end,
+      first_attempt_at = case
+        when staff_rate_limits.first_attempt_at <= now() - ${rule.windowSec}::int * interval '1 second' then now()
+        else staff_rate_limits.first_attempt_at end,
+      last_attempt_at = now()
+    returning attempts,
+      greatest(1, ceil(extract(epoch from
+        (first_attempt_at + ${rule.windowSec}::int * interval '1 second' - now()))))::int as window_left
+  `;
+  await maybeCleanUp();
+  if (row.attempts > freeLimit) {
+    return { blocked: false, retryAfter: row.window_left, needsChallenge: true };
+  }
+  return { blocked: false, retryAfter: 0, needsChallenge: false };
 }
 
 export function challengeDue(rule: Rule, attempts: number) {

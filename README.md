@@ -215,8 +215,11 @@ Referer header, and guessing tokens is throttled like the other links.
 
 The browser shrinks each photo to at most 2048 px before sending it, so its GPS position and
 the rest of its EXIF data never leave the phone. The server still cleans whatever arrives. The
-public report form refuses uploads over 10 MB before reading them and takes at most 20 reports
-an hour from one address.
+public report form refuses uploads over 10 MB before reading them. To protect against spam without
+blocking a whole school, office or mobile NAT sharing one network address, submissions follow a
+hybrid limit: up to 300 reports an hour per IP overall, 20 reports an hour per signed-in citizen
+account (independent of other users on the same Wi-Fi), and for anonymous visitors 10 free reports
+an hour per IP after which each submission asks for an ALTCHA proof of work.
 
 The public map at `/map` shows every report that wasn't rejected, with its category, status
 and date, at the point rounded to about 100 m. Photos and descriptions stay with the city hall,

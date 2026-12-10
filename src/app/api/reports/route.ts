@@ -8,10 +8,17 @@ import { MAX_REQUEST_BYTES, MAX_UPLOAD_BYTES } from "@/features/photos/upload-li
 import { listReports } from "@/features/reports/queries";
 import { encryptBytes, encryptText } from "@/server/security/crypto";
 import { currentCitizen } from "@/features/citizens/session";
+import {
+  checkAnonymousReportLimit,
+  checkSignedInReportLimit,
+  reportBlockedMessage,
+  reportChallengeMessage,
+} from "@/features/reports/rate-limit";
 import { requireStaffApi } from "@/features/staff/dal";
 import { clientInfo } from "@/server/http/request";
-import { hit, rules } from "@/server/security/rate-limit";
-import { fail, tooMany } from "@/server/http/responses";
+import { hit, hitFree, peek, rules } from "@/server/security/rate-limit";
+import { verifyAltcha } from "@/server/security/altcha";
+import { fail, tooMany, waitText } from "@/server/http/responses";
 import { safeRoute } from "@/server/http/safe-route";
 import { sameOrigin } from "@/server/security/csrf";
 
@@ -34,10 +41,35 @@ async function handlePost(req: NextRequest) {
   }
 
   const ipKey = clientInfo(req).ip ?? "unknown";
-  const limit = await hit(rules.reportIp, ipKey);
-  if (limit.blocked) return tooMany(limit.retryAfter);
+  const citizen = await currentCitizen();
+
+  if (citizen) {
+    const gate = await checkSignedInReportLimit(ipKey, citizen.id, { peek, hit });
+    if (!gate.ok) {
+      return tooMany(gate.retryAfter, reportBlockedMessage(gate.scope, waitText(gate.retryAfter)));
+    }
+  } else {
+    // Reject already-capped IPs before reading the multipart body.
+    const ipState = await peek(rules.reportIp, ipKey);
+    if (ipState.blocked) {
+      return tooMany(ipState.retryAfter, reportBlockedMessage("ip", waitText(ipState.retryAfter)));
+    }
+  }
 
   const form = await req.formData();
+
+  if (!citizen) {
+    const rawAltcha = form.get("altcha");
+    const altcha = typeof rawAltcha === "string" && rawAltcha.length > 0 ? rawAltcha : undefined;
+    const gate = await checkAnonymousReportLimit(ipKey, altcha, { peek, hit, hitFree, verifyAltcha });
+    if (!gate.ok) {
+      if (gate.kind === "blocked") {
+        return tooMany(gate.retryAfter, reportBlockedMessage(gate.scope, waitText(gate.retryAfter)));
+      }
+      return fail(400, reportChallengeMessage(gate.reason), { challenge: true });
+    }
+  }
+
   const photo = form.get("photo");
 
   const parsed = reportInput.safeParse({
@@ -63,12 +95,7 @@ async function handlePost(req: NextRequest) {
     return NextResponse.json({ error: "fișierul nu e o imagine validă" }, { status: 400 });
   }
 
-  // The photo work is the slow part (resize, blur, re encode), so the session lookup in the
-  // database runs at the same time instead of after it.
-  const [clean, citizen] = await Promise.all([
-    cleanPhoto(raw).catch(() => null),
-    currentCitizen(),
-  ]);
+  const clean = await cleanPhoto(raw).catch(() => null);
   if (!clean) {
     return NextResponse.json({ error: "fișierul nu e o imagine validă" }, { status: 400 });
   }
