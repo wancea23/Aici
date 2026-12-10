@@ -60,6 +60,28 @@ async function main() {
   `;
   await sql`create index if not exists citizen_password_resets_user_idx on citizen_password_resets (user_id)`;
 
+  // Two-step sign in with an authenticator app, the same as in init.sql.
+  for (const table of ["citizen_users", "staff_users"]) {
+    await sql`
+      alter table ${sql(table)}
+        add column if not exists totp_secret text,
+        add column if not exists totp_enabled_at timestamptz,
+        add column if not exists totp_last_step bigint,
+        add column if not exists recovery_codes text[] not null default '{}'
+    `;
+  }
+  await sql`
+    create table if not exists login_challenges (
+      id uuid primary key default gen_random_uuid(),
+      token_hash text not null unique,
+      account_type text not null check (account_type in ('citizen', 'staff')),
+      user_id uuid not null,
+      expires_at timestamptz not null,
+      created_at timestamptz not null default now()
+    )
+  `;
+  await sql`create index if not exists login_challenges_expires_idx on login_challenges (expires_at)`;
+
   // The encrypted location column, and what the removed second login step left behind.
   await sql`alter table reports add column if not exists location text`;
   await sql`drop table if exists staff_mfa_credentials`;
