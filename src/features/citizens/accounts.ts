@@ -10,7 +10,8 @@ import { decryptText, emailIndex, encryptText } from "@/server/security/crypto";
 const SIGNUP_HOURS = 24;
 
 // two_factor: whether the sign in also asks for a code from an authenticator app.
-export type CitizenAccount = { id: string; password_hash: string; two_factor: boolean };
+// password_hash is null for accounts created through Google, Facebook or GitHub until they set one.
+export type CitizenAccount = { id: string; password_hash: string | null; two_factor: boolean };
 
 export type Signup = { id: string; email: string; password_hash: string };
 

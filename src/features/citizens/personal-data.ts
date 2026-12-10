@@ -45,8 +45,11 @@ export type CitizenExport = {
     email: string;
     created_at: string;
     email_verified_at: string;
+    has_password: boolean;
     // when two-step sign in was turned on, or null; the secret and backup codes are never exported
     two_factor_enabled_at: string | null;
+    // external sign-in providers linked to this account; raw provider IDs and tokens are never stored
+    linked_providers: { provider: string; linked_at: string }[];
   };
   sessions: { created_at: string; last_active_at: string; expires_at: string }[];
   reports: ExportedReport[];
@@ -92,9 +95,21 @@ export function shapeReport(row: ReportRow): ExportedReport {
 // Scoped by the id from the session everywhere, never by anything in the request. The
 // reports go through the restricted connection, so row-level security checks it again.
 export async function exportCitizenData(citizenId: string): Promise<CitizenExport> {
-  const [[account], sessions, reports] = await Promise.all([
-    sql<{ email: string; created_at: string; email_verified_at: string; totp_enabled_at: string | null }[]>`
-      select email, created_at, email_verified_at, totp_enabled_at from citizen_users where id = ${citizenId}
+  const [[account], identities, sessions, reports] = await Promise.all([
+    sql<{
+      email: string;
+      created_at: string;
+      email_verified_at: string;
+      has_password: boolean;
+      totp_enabled_at: string | null;
+    }[]>`
+      select email, created_at, email_verified_at, password_hash is not null as has_password, totp_enabled_at
+      from citizen_users where id = ${citizenId}
+    `,
+    sql<{ provider: string; created_at: string }[]>`
+      select provider, created_at from citizen_identities
+      where user_id = ${citizenId}
+      order by created_at
     `,
     sql<{ created_at: string; last_active_at: string; expires_at: string }[]>`
       select created_at, last_active_at, expires_at from citizen_sessions
@@ -127,7 +142,12 @@ export async function exportCitizenData(citizenId: string): Promise<CitizenExpor
       email: read(account.email, `citizen:${citizenId}:email`),
       created_at: new Date(account.created_at).toISOString(),
       email_verified_at: new Date(account.email_verified_at).toISOString(),
+      has_password: account.has_password,
       two_factor_enabled_at: account.totp_enabled_at ? new Date(account.totp_enabled_at).toISOString() : null,
+      linked_providers: identities.map((i) => ({
+        provider: i.provider,
+        linked_at: new Date(i.created_at).toISOString(),
+      })),
     },
     sessions: sessions.map((s) => ({
       created_at: new Date(s.created_at).toISOString(),

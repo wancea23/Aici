@@ -6,18 +6,20 @@ import { currentCitizen, endCitizenSession } from "@/features/citizens/session";
 import { fail, json, tooMany } from "@/server/http/responses";
 import { sameOrigin } from "@/server/security/csrf";
 import { verifyPassword } from "@/server/security/password";
+import { safeEqual } from "@/server/security/tokens";
 import { peek, recordFailure, rules } from "@/server/security/rate-limit";
 import { safeRoute } from "@/server/http/safe-route";
 
 export const runtime = "nodejs";
 
 const input = z.object({
-  password: z.string().min(1).max(1024),
+  password: z.string().max(1024).optional(),
+  email: z.string().trim().max(254).optional(),
   confirm: z.string().max(64),
 });
 
-// Deleting is permanent, so it asks for the password again even though the session is
-// already valid: a borrowed browser or a stolen cookie is not enough on its own.
+// Deleting is permanent, so it asks for re-confirmation even though the session is already
+// valid: the password for password accounts, or the account's email for OAuth-only accounts.
 async function handlePost(req: Request) {
   if (!sameOrigin(req)) return fail(403, "Cerere respinsă.");
 
@@ -25,17 +27,28 @@ async function handlePost(req: Request) {
   if (!citizen) return fail(401, "Autentifică-te din nou.");
 
   const parsed = input.safeParse(await req.json().catch(() => null));
-  if (!parsed.success) return fail(400, "Scrie parola și cuvântul de confirmare.");
+  if (!parsed.success) return fail(400, "Completează confirmarea pentru ștergerea contului.");
   if (!confirmMatches(parsed.data.confirm)) return fail(400, `Scrie ${CONFIRM_WORD} ca să confirmi.`);
 
   const limit = await peek(rules.citizenDelete, citizen.id);
   if (limit.blocked) return tooMany(limit.retryAfter);
 
   const account = await findCitizenById(citizen.id);
-  if (!account || !(await verifyPassword(account.password_hash, parsed.data.password))) {
-    await recordFailure(rules.citizenDelete, citizen.id);
-    await auditCitizen("citizen.account_delete", "failure", citizen.id, { reason: "wrong_password" });
-    return fail(401, "Parola nu este corectă.");
+  if (!account) return fail(401, "Autentifică-te din nou.");
+
+  if (account.password_hash) {
+    if (!parsed.data.password || !(await verifyPassword(account.password_hash, parsed.data.password))) {
+      await recordFailure(rules.citizenDelete, citizen.id);
+      await auditCitizen("citizen.account_delete", "failure", citizen.id, { reason: "wrong_password" });
+      return fail(401, "Parola nu este corectă.");
+    }
+  } else {
+    const typed = parsed.data.email?.trim().toLowerCase() ?? "";
+    if (!typed || !safeEqual(typed, citizen.email.trim().toLowerCase())) {
+      await recordFailure(rules.citizenDelete, citizen.id);
+      await auditCitizen("citizen.account_delete", "failure", citizen.id, { reason: "wrong_email" });
+      return fail(401, "Adresa de email nu se potrivește cu cea a contului.");
+    }
   }
 
   await deleteCitizenAccount(citizen.id, citizen.email);
