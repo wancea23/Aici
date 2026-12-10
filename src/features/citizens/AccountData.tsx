@@ -15,10 +15,11 @@ const dangerButton =
 const labelClass = "mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-300";
 const inputClass = `px-3 py-2 ${field}`;
 
-export default function AccountData() {
+export default function AccountData({ hasPassword = true }: { hasPassword?: boolean }) {
   const router = useRouter();
   const [open, setOpen] = useState(false);
   const [password, setPassword] = useState("");
+  const [confirmEmail, setConfirmEmail] = useState("");
   const [confirm, setConfirm] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -27,7 +28,8 @@ export default function AccountData() {
     e.preventDefault();
     setError(null);
     setBusy(true);
-    const res = await sendJson("/api/citizen/delete", { password, confirm });
+    const payload = hasPassword ? { password, confirm } : { email: confirmEmail, confirm };
+    const res = await sendJson("/api/citizen/delete", payload);
 
     if (!res.ok) {
       setBusy(false);
@@ -66,20 +68,37 @@ export default function AccountData() {
           </button>
         ) : (
           <form onSubmit={submit} className="mt-4 space-y-3">
-            <div>
-              <label htmlFor="delete-password" className={labelClass}>
-                Parola ta
-              </label>
-              <input
-                id="delete-password"
-                type="password"
-                autoComplete="current-password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                className={inputClass}
-                required
-              />
-            </div>
+            {hasPassword ? (
+              <div>
+                <label htmlFor="delete-password" className={labelClass}>
+                  Parola ta
+                </label>
+                <input
+                  id="delete-password"
+                  type="password"
+                  autoComplete="current-password"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  className={inputClass}
+                  required
+                />
+              </div>
+            ) : (
+              <div>
+                <label htmlFor="delete-email" className={labelClass}>
+                  Adresa de email a contului
+                </label>
+                <input
+                  id="delete-email"
+                  type="email"
+                  autoComplete="email"
+                  value={confirmEmail}
+                  onChange={(e) => setConfirmEmail(e.target.value)}
+                  className={inputClass}
+                  required
+                />
+              </div>
+            )}
             <div>
               <label htmlFor="delete-confirm" className={labelClass}>
                 Scrie {CONFIRM_WORD} ca să confirmi
@@ -103,6 +122,7 @@ export default function AccountData() {
                 onClick={() => {
                   setOpen(false);
                   setPassword("");
+                  setConfirmEmail("");
                   setConfirm("");
                   setError(null);
                 }}

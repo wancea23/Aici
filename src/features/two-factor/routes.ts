@@ -26,7 +26,7 @@ import { clearLimit, peek, recordFailure, rules } from "@/server/security/rate-l
 // What the citizen and the staff routes for two-step sign in share. Each route file is one
 // line that calls these with its kind of account, so the two can't drift apart.
 
-type Account = { id: string; email: string; passwordHash: string };
+type Account = { id: string; email: string; passwordHash: string | null };
 
 // Who is signed in, with the password hash for the checks below.
 async function signedIn(kind: AccountKind): Promise<Account | null> {
@@ -102,6 +102,10 @@ export async function setupRoute(req: Request, kind: AccountKind) {
   const who = await signedIn(kind);
   if (!who) return fail(401, "Autentifică-te din nou.");
 
+  if (!who.passwordHash) {
+    return fail(400, "Setează mai întâi o parolă din „Ai uitat parola?” înainte de a activa verificarea în doi pași.");
+  }
+
   const parsed = passwordInput.safeParse(await req.json().catch(() => null));
   if (!parsed.success) return fail(400, "Scrie parola.");
 
@@ -153,6 +157,10 @@ export async function disableRoute(req: Request, kind: AccountKind) {
   if (!sameOrigin(req)) return fail(403, "Cerere respinsă.");
   const who = await signedIn(kind);
   if (!who) return fail(401, "Autentifică-te din nou.");
+
+  if (!who.passwordHash) {
+    return fail(400, "Setează mai întâi o parolă din „Ai uitat parola?” înainte de a dezactiva verificarea în doi pași.");
+  }
 
   const parsed = disableInput.safeParse(await req.json().catch(() => null));
   if (!parsed.success) return fail(400, "Scrie parola și codul din aplicație.");

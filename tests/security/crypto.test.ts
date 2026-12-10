@@ -44,3 +44,17 @@ test("photo bytes round trip and tamper detection", async () => {
   assert.throws(() => decryptBytes(tampered, "report:1:photo"));
   assert.throws(() => decryptBytes(sealed, "report:2:photo"));
 });
+
+test("providerIndex is deterministic, hex, and isolated per provider", async () => {
+  const { providerIndex, emailIndex } = await load();
+  const google = providerIndex("google", "123456");
+  const facebook = providerIndex("facebook", "123456");
+  const github = providerIndex("github", "123456");
+
+  assert.match(google, /^[0-9a-f]{64}$/);
+  assert.equal(google, providerIndex("google", " 123456 "));
+  assert.notEqual(google, facebook);
+  assert.notEqual(google, github);
+  assert.notEqual(facebook, github);
+  assert.notEqual(google, emailIndex("google:123456"));
+});

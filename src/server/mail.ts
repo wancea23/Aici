@@ -65,7 +65,7 @@ export function existingAccountMail(email: string, base: string): Mail {
       "Bună ziua,",
       "",
       `Cineva a încercat să creeze un cont Aici cu adresa ${email}, dar ai deja un cont confirmat cu ea.`,
-      `Te poți conecta aici: ${base}/sign-in`,
+      `Te poți conecta cu parola sau cu contul social asociat aici: ${base}/sign-in`,
       "",
       "Dacă nu ai fost tu, ignoră mesajul. Contul tău nu s-a schimbat.",
       "",
@@ -125,6 +125,26 @@ export function twoFactorMail(email: string, on: boolean, staff: boolean, base: 
       staff
         ? "Dacă nu ai fost tu, anunță imediat administratorul și cere un link de resetare a parolei."
         : `Dacă nu ai fost tu, schimbă imediat parola: ${base}/forgot-password`,
+      "",
+      "Echipa Aici",
+    ].join("\n"),
+  };
+}
+
+// Sent when an external sign-in provider (Google, Facebook, GitHub) is linked or removed.
+export function oauthLinkMail(email: string, providerLabel: string, linked: boolean, base: string): Mail {
+  return {
+    to: email,
+    subject: linked
+      ? `Autentificarea cu ${providerLabel} a fost conectată`
+      : `Autentificarea cu ${providerLabel} a fost deconectată`,
+    text: [
+      "Bună ziua,",
+      "",
+      linked
+        ? `Contul tău Aici (${email}) poate fi folosit acum și pentru conectare cu ${providerLabel}.`
+        : `Conectarea cu ${providerLabel} a fost eliminată din contul tău Aici (${email}).`,
+      `Dacă nu ai fost tu, verifică imediat setările contului: ${base}/profile#setari`,
       "",
       "Echipa Aici",
     ].join("\n"),

@@ -27,6 +27,8 @@ https://github.com/user-attachments/assets/2431f0ec-a464-440a-950f-7d4c0c04a788
   of work against password guessing and bots
 - Optional two-step sign in with an authenticator app (TOTP, RFC 6238, written with node:crypto),
   qr for the setup QR code
+- Optional citizen social sign in (Google, Facebook, GitHub) using OAuth 2.0 + PKCE (S256) with
+  node:crypto and conflict-safe account linking
 - nodemailer to send the sign up emails over SMTP with TLS
 - node:test with tsx for the tests, ESLint 9 for linting
 
@@ -73,6 +75,18 @@ Citizens can still report without an account. Whoever wants one signs up at `/si
 with an email and a password, and gets a link by email. The account only exists once they open
 that link, and the page then says the email is verified. They sign in at `/sign-in` with the
 password chosen at sign up, and see their account at `/profile`.
+
+When `GOOGLE_CLIENT_ID`/`GOOGLE_CLIENT_SECRET`, `FACEBOOK_CLIENT_ID`/`FACEBOOK_CLIENT_SECRET` or
+`GITHUB_CLIENT_ID`/`GITHUB_CLIENT_SECRET` are set, citizens can also sign in or connect their
+account with Google, Facebook or GitHub. Each provider uses OAuth 2.0 with PKCE (`S256`), a
+cookie-bound one-time `state` (blocks login CSRF, replay and provider mix-up), `appsecret_proof`
+on Facebook Graph API calls, and verified primary emails only. Lookups always use a keyed hash
+of the immutable provider subject ID, never email alone, and OAuth access tokens are discarded
+immediately. To prevent OAuth pre-hijacking and account conflicts, a new provider never auto-links
+onto an existing account: existing email+password accounts must confirm their password (and 2FA
+code if enabled) at `/sign-in/link`, and accounts created through another social provider link
+new providers explicitly from `/profile`. Social sign in never bypasses Aici's own TOTP 2FA,
+and staff accounts stay strictly separate (invite-only).
 
 Sending email needs an SMTP account in `.env`, see `.env.example`. Gmail works with an app
 password. Without `SMTP_HOST`, `npm run dev` prints every email with its link in the terminal,

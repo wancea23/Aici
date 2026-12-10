@@ -14,10 +14,12 @@ import { inputClass, labelClass, linkClass, primaryButton } from "@/ui/themed-st
 export default function LoginForm({
   next,
   endpoint = "/api/auth/login",
+  initialStep = "password",
   children,
 }: {
   next: string;
   endpoint?: string;
+  initialStep?: "password" | "code";
   children?: React.ReactNode;
 }) {
   const router = useRouter();
@@ -30,7 +32,7 @@ export default function LoginForm({
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [reveal, setReveal] = useState(false);
-  const [step, setStep] = useState<"password" | "code">("password");
+  const [step, setStep] = useState<"password" | "code">(initialStep);
   const [code, setCode] = useState("");
 
   const onAltcha = useCallback((payload: string | null) => {

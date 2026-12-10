@@ -4,6 +4,8 @@ import { redirect } from "next/navigation";
 import { BellRing, Route, ShieldCheck } from "lucide";
 import Icon from "@/ui/Icon";
 import RegisterForm from "@/features/citizens/RegisterForm";
+import OAuthButtons from "@/features/oauth/OAuthButtons";
+import { configuredProviders } from "@/features/oauth/providers";
 import { linkClass } from "@/ui/themed-styles";
 import { currentCitizen } from "@/features/citizens/session";
 
@@ -31,6 +33,7 @@ const features = [
 
 export default async function RegisterPage() {
   if (await currentCitizen()) redirect("/profile");
+  const providers = configuredProviders();
 
   return (
     <main className="flex min-h-screen w-full items-center justify-center bg-surface px-margin py-space-2xl">
@@ -76,6 +79,7 @@ export default async function RegisterPage() {
             </Link>
             .
           </p>
+          <OAuthButtons providers={providers} next="/profile" />
           <RegisterForm />
         </div>
       </div>

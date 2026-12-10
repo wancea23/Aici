@@ -43,10 +43,11 @@ async function handlePost(req: Request) {
     return fail(400, "Bifează verificarea de mai jos și încearcă din nou.", { challenge: true });
   }
 
-  // Exactly one hash in every case: the account's, the one of a sign up still waiting for
-  // its link, or a dummy. Both lookups run every time, so timing doesn't reveal which.
+  // Exactly one hash in every case: the account's (when it has a password), the one of a sign up
+  // still waiting for its link, or a dummy. OAuth-only accounts (password_hash = null) fall into
+  // the dummy check too, so timing and the error message never reveal how the account was created.
   const [user, signup] = await Promise.all([findCitizenByEmail(email), findPendingSignup(email)]);
-  const stored = user?.password_hash ?? signup?.password_hash;
+  const stored = user ? user.password_hash : signup?.password_hash;
   const ok = stored ? await verifyPassword(stored, password) : await burnPasswordCheck(password);
 
   // Only said once the password is right, so it tells a stranger nothing.
@@ -59,14 +60,16 @@ async function handlePost(req: Request) {
       recordFailure(rules.citizenLoginIp, ipKey),
       recordFailure(rules.citizenLoginAccount, accountKey),
     ]);
-    await auditCitizen("citizen.login", "failure", user?.id, { reason: user ? "wrong_password" : "unknown_email" });
+    await auditCitizen("citizen.login", "failure", user?.id, {
+      reason: !user ? "unknown_email" : !user.password_hash ? "oauth_only" : "wrong_password",
+    });
     return fail(401, "Email sau parolă greșită.", {
       challenge: challengeDue(rules.citizenLoginIp, ipCount) || challengeDue(rules.citizenLoginAccount, accountCount),
     });
   }
 
   await clearLimit(rules.citizenLoginAccount, accountKey);
-  if (needsRehash(user.password_hash)) {
+  if (user.password_hash && needsRehash(user.password_hash)) {
     await rehashCitizenPassword(user.id, await hashPassword(password));
   }
 
