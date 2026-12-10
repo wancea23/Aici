@@ -17,10 +17,18 @@ function key() {
 // An encrypted email can't be searched, so each one also gets a keyed hash to look it up by.
 // Its key is derived from the data key, so there is no extra secret to pass around.
 let indexKey: Buffer | null = null;
+let providerKey: Buffer | null = null;
 
 export function emailIndex(email: string) {
   indexKey ??= Buffer.from(hkdfSync("sha256", key(), Buffer.alloc(0), "aici email index", 32));
   return createHmac("sha256", indexKey).update(email.trim().toLowerCase()).digest("hex");
+}
+
+// Keyed hash of an external OAuth subject ID (Google sub, Facebook app-scoped id, GitHub id)
+// so raw provider IDs never sit in the database and collisions across providers are impossible.
+export function providerIndex(provider: string, providerUserId: string) {
+  providerKey ??= Buffer.from(hkdfSync("sha256", key(), Buffer.alloc(0), "aici provider index", 32));
+  return createHmac("sha256", providerKey).update(`${provider}:${providerUserId.trim()}`).digest("hex");
 }
 
 function seal(plain: Buffer, context: string) {

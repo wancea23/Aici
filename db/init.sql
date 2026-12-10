@@ -236,17 +236,21 @@ create or replace trigger staff_audit_log_no_truncate
   before truncate on staff_audit_log
   for each statement execute function staff_audit_log_append_only();
 
--- Citizen accounts. A row only exists once the email is confirmed, see citizen_signups.
+-- Citizen accounts. A row only exists once the email is confirmed, see citizen_signups,
+-- or when created through a verified OAuth provider (Google, Facebook, GitHub) where
+-- password_hash stays null until the citizen chooses a password.
 -- The email is encrypted by the app, email_hash is a keyed hash of it to look it up by.
 create table if not exists citizen_users (
   id uuid primary key default gen_random_uuid(),
   email_hash text not null unique,
   email text not null,
-  password_hash text not null,
+  password_hash text,
   email_verified_at timestamptz not null default now(),
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
+
+alter table citizen_users alter column password_hash drop not null;
 
 -- Postgres has no "add constraint if not exists", so this is checked by hand.
 do $$
@@ -324,6 +328,55 @@ create table if not exists login_challenges (
 );
 
 create index if not exists login_challenges_expires_idx on login_challenges (expires_at);
+
+-- External sign-in providers linked to a citizen account (Google, Facebook, GitHub).
+-- Lookups always use (provider, provider_user_hash), a keyed HMAC of the immutable provider
+-- subject ID, never the email alone. OAuth access tokens are discarded right after sign in.
+create table if not exists citizen_identities (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references citizen_users (id) on delete cascade,
+  provider text not null check (provider in ('google', 'facebook', 'github')),
+  provider_user_hash text not null,
+  provider_email text,
+  created_at timestamptz not null default now(),
+  unique (provider, provider_user_hash),
+  unique (user_id, provider)
+);
+
+create index if not exists citizen_identities_user_idx on citizen_identities (user_id);
+
+-- Short-lived (10 min) one-time OAuth CSRF state + PKCE code_verifier, bound to a browser
+-- cookie so login CSRF, replay and provider mix-up attacks are all blocked.
+create table if not exists oauth_states (
+  id uuid primary key default gen_random_uuid(),
+  state_hash text not null unique,
+  cookie_hash text not null,
+  provider text not null check (provider in ('google', 'facebook', 'github')),
+  mode text not null check (mode in ('login', 'link')),
+  user_id uuid references citizen_users (id) on delete cascade,
+  code_verifier text not null,
+  next_path text not null default '/',
+  expires_at timestamptz not null,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists oauth_states_expires_idx on oauth_states (expires_at);
+
+-- Holds a verified external identity waiting for the owner of an existing email+password
+-- account to confirm with their password before linking (blocks OAuth pre-hijacking).
+create table if not exists oauth_pending_links (
+  id uuid primary key default gen_random_uuid(),
+  token_hash text not null unique,
+  user_id uuid not null references citizen_users (id) on delete cascade,
+  provider text not null check (provider in ('google', 'facebook', 'github')),
+  provider_user_hash text not null,
+  provider_email text,
+  next_path text not null default '/',
+  expires_at timestamptz not null,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists oauth_pending_links_expires_idx on oauth_pending_links (expires_at);
 
 -- The history of a report: each status change and each message from the city hall.
 -- The message is encrypted by the app, the citizen who reported it reads it on /profile.

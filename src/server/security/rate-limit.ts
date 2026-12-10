@@ -42,6 +42,10 @@ export const rules = {
   twoFactorLogin: { name: "2fa-login", windowSec: 60 * 60, max: 10, backoffAfter: 3 },
   // Turning two-step sign in on or off asks for the password and a code, wrong tries slow down.
   twoFactorManage: { name: "2fa-manage", windowSec: 15 * 60, max: 10, backoffAfter: 3 },
+  // Starting an OAuth redirect creates a state row, so cap floods per IP.
+  oauthStartIp: { name: "oauth-start-ip", windowSec: 15 * 60, max: 60 },
+  // Confirming an existing password to link a social account slows down wrong guesses.
+  oauthLink: { name: "oauth-link", windowSec: 15 * 60, max: 10, backoffAfter: 3 },
 } satisfies Record<string, Rule>;
 
 export type LimitState = { blocked: boolean; retryAfter: number; needsChallenge: boolean };

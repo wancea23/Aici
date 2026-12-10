@@ -12,3 +12,12 @@ export const CITIZEN_COOKIE =
 export function challengeCookie(kind: "citizen" | "staff") {
   return process.env.NODE_ENV === "production" ? `__Host-aici_2fa_${kind}` : `aici_2fa_${kind}`;
 }
+
+// Binds an OAuth redirect round-trip to the browser that started it (blocks login CSRF).
+export const OAUTH_STATE_COOKIE =
+  process.env.NODE_ENV === "production" ? "__Host-aici_oauth_state" : "aici_oauth_state";
+
+// Short-lived (10 min) cookie while a user confirms their password to link a social login
+// onto an existing email+password citizen account.
+export const OAUTH_LINK_COOKIE =
+  process.env.NODE_ENV === "production" ? "__Host-aici_oauth_link" : "aici_oauth_link";

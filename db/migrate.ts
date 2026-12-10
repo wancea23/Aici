@@ -82,6 +82,52 @@ async function main() {
   `;
   await sql`create index if not exists login_challenges_expires_idx on login_challenges (expires_at)`;
 
+  // Social sign in (Google, Facebook, GitHub) for citizen accounts, the same as in init.sql.
+  // OAuth-only citizens have password_hash = null until they choose a password.
+  await sql`alter table citizen_users alter column password_hash drop not null`;
+  await sql`
+    create table if not exists citizen_identities (
+      id uuid primary key default gen_random_uuid(),
+      user_id uuid not null references citizen_users (id) on delete cascade,
+      provider text not null check (provider in ('google', 'facebook', 'github')),
+      provider_user_hash text not null,
+      provider_email text,
+      created_at timestamptz not null default now(),
+      unique (provider, provider_user_hash),
+      unique (user_id, provider)
+    )
+  `;
+  await sql`create index if not exists citizen_identities_user_idx on citizen_identities (user_id)`;
+  await sql`
+    create table if not exists oauth_states (
+      id uuid primary key default gen_random_uuid(),
+      state_hash text not null unique,
+      cookie_hash text not null,
+      provider text not null check (provider in ('google', 'facebook', 'github')),
+      mode text not null check (mode in ('login', 'link')),
+      user_id uuid references citizen_users (id) on delete cascade,
+      code_verifier text not null,
+      next_path text not null default '/',
+      expires_at timestamptz not null,
+      created_at timestamptz not null default now()
+    )
+  `;
+  await sql`create index if not exists oauth_states_expires_idx on oauth_states (expires_at)`;
+  await sql`
+    create table if not exists oauth_pending_links (
+      id uuid primary key default gen_random_uuid(),
+      token_hash text not null unique,
+      user_id uuid not null references citizen_users (id) on delete cascade,
+      provider text not null check (provider in ('google', 'facebook', 'github')),
+      provider_user_hash text not null,
+      provider_email text,
+      next_path text not null default '/',
+      expires_at timestamptz not null,
+      created_at timestamptz not null default now()
+    )
+  `;
+  await sql`create index if not exists oauth_pending_links_expires_idx on oauth_pending_links (expires_at)`;
+
   // The encrypted location column, and what the removed second login step left behind.
   await sql`alter table reports add column if not exists location text`;
   await sql`drop table if exists staff_mfa_credentials`;
