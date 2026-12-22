@@ -4,8 +4,11 @@ import type { ReactNode } from "react";
 import SiteFooter from "@/ui/SiteFooter";
 import SiteHeader from "@/ui/SiteHeader";
 import { linkClass } from "@/ui/themed-styles";
+import { publicDetails } from "@/server/env";
 
-// Text copied from docs/PRIVACY.md word for word, the team annex left out.
+// Text copied from docs/PRIVACY.md word for word, the team annex left out. The one exception is
+// what is said about photos and descriptions: it follows PUBLIC_DETAILS, so the page never
+// promises they are private while the beta shows them on the map.
 // The [DE COMPLETAT] spots stay visible until the team decides them.
 export const metadata: Metadata = { title: "Confidențialitate" };
 
@@ -93,6 +96,7 @@ const contents = [
 ];
 
 export default function PrivacyPage() {
+  const details = publicDetails();
   return (
     <div className="flex min-h-screen flex-col bg-surface">
       <SiteHeader />
@@ -295,8 +299,17 @@ export default function PrivacyPage() {
                 niciodată expuse public.
               </li>
               <li>
-                <B>Fotografiile și descrierile nu sunt publice.</B> Le pot vedea doar personalul primăriei și persoana
-                care a trimis sesizarea.
+                {details ? (
+                  <>
+                    <B>În perioada beta, fotografiile și descrierile sunt publice.</B> Oricine le poate vedea pe hartă,
+                    cât timp sesizarea nu este respinsă. Nu scrieți în descriere date personale.
+                  </>
+                ) : (
+                  <>
+                    <B>Fotografiile și descrierile nu sunt publice.</B> Le pot vedea doar personalul primăriei și
+                    persoana care a trimis sesizarea.
+                  </>
+                )}
               </li>
               <li>
                 <B>Separarea accesului la nivel de bază de date</B> (row-level security), astfel încât restricțiile nu
@@ -323,8 +336,10 @@ export default function PrivacyPage() {
               rândul lor, drepturi asupra datelor care le privesc — chiar dacă nu au trimis ele sesizarea.
             </P>
             <P>
-              Din acest motiv, chipurile și numerele de înmatriculare sunt blurate automat înainte de stocare, iar
-              fotografiile nu apar niciodată pe harta publică.
+              Din acest motiv, chipurile și numerele de înmatriculare sunt blurate automat înainte de stocare
+              {details
+                ? ". În perioada beta fotografiile apar pe harta publică, iar detecția automată poate rata un chip sau un număr."
+                : ", iar fotografiile nu apar niciodată pe harta publică."}
             </P>
             <P>
               Dacă apăreți într-o fotografie trimisă de altcineva și doriți ștergerea ei, scrieți-ne la adresa de la
@@ -339,8 +354,8 @@ export default function PrivacyPage() {
                 ["Categoria și statutul sesizării", "Da", "Da", "Da"],
                 ["Locație aproximativă (~100 m)", "Da", "—", "—"],
                 ["Locație exactă", "Nu", "Da", "Da"],
-                ["Fotografia", "Nu", "Da", "Da"],
-                ["Descrierea", "Nu", "Da", "Da"],
+                ["Fotografia", details ? "Da (beta)" : "Nu", "Da", "Da"],
+                ["Descrierea", details ? "Da (beta)" : "Nu", "Da", "Da"],
                 ["Adresa dumneavoastră de e-mail", "Nu", "Nu¹", "Da"],
               ]}
             />

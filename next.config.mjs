@@ -49,6 +49,9 @@ const ortExcludes = [
 const nextConfig = {
   // No "X-Powered-By: Next.js" on every response, it only tells an attacker what to look up.
   poweredByHeader: false,
+  // No image optimizer, the app shows photos with a plain <img>. Left on, /_next/image kept a
+  // public copy of a report's photo for hours after the report was rejected.
+  images: { unoptimized: true, localPatterns: [] },
   // Load native N-API ONNX Runtime addon directly from node_modules instead of bundling it.
   serverExternalPackages: ["onnxruntime-node"],
   async headers() {

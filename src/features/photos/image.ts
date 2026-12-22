@@ -21,11 +21,16 @@ export function looksLikeImage(buf: Buffer): boolean {
   return false;
 }
 
+// The file limit alone doesn't protect the memory: a 16000 x 16000 picture of one colour is a
+// 1 MB file and took 360 MB to open. 65 megapixels covers phone cameras, and the browser shrinks
+// photos to 1600 px before sending anyway.
+const MAX_PIXELS = 65_000_000;
+
 // Re encodes the photo into a fresh webp, blurring any faces and license plates found in it
 // along the way. This also applies the orientation flag to the pixels and drops EXIF, GPS and
 // anything else hidden in the original file.
 export async function cleanPhoto(input: Buffer): Promise<Buffer> {
-  const image = sharp(input, { failOn: "error" });
+  const image = sharp(input, { failOn: "error", limitInputPixels: MAX_PIXELS });
   const meta = await image.metadata();
 
   if (!meta.format || !allowed.has(meta.format)) {
