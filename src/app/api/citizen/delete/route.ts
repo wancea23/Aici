@@ -2,12 +2,12 @@ import { z } from "zod";
 import { auditCitizen, findCitizenById } from "@/features/citizens/accounts";
 import { CONFIRM_WORD, confirmMatches } from "@/features/citizens/confirm-word";
 import { deleteCitizenAccount } from "@/features/citizens/personal-data";
-import { currentCitizen, endCitizenSession } from "@/features/citizens/session";
+import { currentCitizen, endCitizenSession, signedInRecently } from "@/features/citizens/session";
 import { fail, json, tooMany } from "@/server/http/responses";
 import { sameOrigin } from "@/server/security/csrf";
 import { verifyPassword } from "@/server/security/password";
 import { safeEqual } from "@/server/security/tokens";
-import { peek, recordFailure, rules } from "@/server/security/rate-limit";
+import { reserve, rules } from "@/server/security/rate-limit";
 import { safeRoute } from "@/server/http/safe-route";
 
 export const runtime = "nodejs";
@@ -19,7 +19,8 @@ const input = z.object({
 });
 
 // Deleting is permanent, so it asks for re-confirmation even though the session is already
-// valid: the password for password accounts, or the account's email for OAuth-only accounts.
+// valid: the password for password accounts, or the account's email and a fresh sign in for
+// OAuth-only accounts.
 async function handlePost(req: Request) {
   if (!sameOrigin(req)) return fail(403, "Cerere respinsă.");
 
@@ -30,7 +31,7 @@ async function handlePost(req: Request) {
   if (!parsed.success) return fail(400, "Completează confirmarea pentru ștergerea contului.");
   if (!confirmMatches(parsed.data.confirm)) return fail(400, `Scrie ${CONFIRM_WORD} ca să confirmi.`);
 
-  const limit = await peek(rules.citizenDelete, citizen.id);
+  const limit = await reserve(rules.citizenDelete, citizen.id);
   if (limit.blocked) return tooMany(limit.retryAfter);
 
   const account = await findCitizenById(citizen.id);
@@ -38,16 +39,18 @@ async function handlePost(req: Request) {
 
   if (account.password_hash) {
     if (!parsed.data.password || !(await verifyPassword(account.password_hash, parsed.data.password))) {
-      await recordFailure(rules.citizenDelete, citizen.id);
       await auditCitizen("citizen.account_delete", "failure", citizen.id, { reason: "wrong_password" });
       return fail(401, "Parola nu este corectă.");
     }
   } else {
     const typed = parsed.data.email?.trim().toLowerCase() ?? "";
     if (!typed || !safeEqual(typed, citizen.email.trim().toLowerCase())) {
-      await recordFailure(rules.citizenDelete, citizen.id);
       await auditCitizen("citizen.account_delete", "failure", citizen.id, { reason: "wrong_email" });
       return fail(401, "Adresa de email nu se potrivește cu cea a contului.");
+    }
+    // The email is printed on the profile page, so alone it proves nothing about who is typing.
+    if (!(await signedInRecently())) {
+      return fail(401, "Din motive de siguranță, ieși din cont, conectează-te din nou și reia în cel mult 10 minute.");
     }
   }
 

@@ -1,29 +1,36 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import Link from "next/link";
-import { ArrowRight, CircleCheck, Mail as MailIcon, ShieldCheck } from "lucide";
+import { ArrowRight, CircleCheck, ShieldCheck } from "lucide";
 import AuthCard from "@/ui/AuthCard";
 import Icon from "@/ui/Icon";
 import { sendJson } from "@/ui/api";
-import { linkClass, primaryButton } from "@/ui/themed-styles";
+import { inputClass, labelClass, linkClass, primaryButton } from "@/ui/themed-styles";
 
-type State = { kind: "busy" } | { kind: "done" } | { kind: "error"; message: string };
+type State = { kind: "ask" } | { kind: "done" } | { kind: "error"; message: string };
 
-// Confirms as soon as the page opens. It happens in the browser, not while the server
-// renders the page, so a mail scanner that only downloads the link confirms nothing.
+// Asks for the password chosen at sign up, then confirms and signs in, so it is typed once like
+// before. Someone who gets this email without having signed up doesn't know that password and
+// can't turn a stranger's sign up into an account by opening the link.
 export default function ConfirmEmail({ token, email }: { token: string; email: string }) {
-  const [state, setState] = useState<State>({ kind: "busy" });
-  // React runs effects twice in development, and the link works only once
-  const sent = useRef(false);
+  const [state, setState] = useState<State>({ kind: "ask" });
+  const [password, setPassword] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [wrong, setWrong] = useState<string | null>(null);
 
-  useEffect(() => {
-    if (sent.current) return;
-    sent.current = true;
-    sendJson("/api/citizen/verify", { token }).then((res) =>
-      setState(res.ok ? { kind: "done" } : { kind: "error", message: res.data.error ?? "A apărut o eroare." })
-    );
-  }, [token]);
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    setWrong(null);
+    setBusy(true);
+    const res = await sendJson("/api/citizen/verify", { token, password });
+    setBusy(false);
+    if (res.ok) return setState({ kind: "done" });
+    const message = res.data.error ?? "A apărut o eroare.";
+    // the link still works after a wrong password, a pause or a lost connection
+    if (res.data.wrongPassword || res.status === 429 || res.status === 0) return setWrong(message);
+    setState({ kind: "error", message });
+  }
 
   if (state.kind === "done") {
     return (
@@ -39,8 +46,8 @@ export default function ConfirmEmail({ token, email }: { token: string; email: s
           </p>
         </div>
 
-        <Link href="/sign-in" className={`${primaryButton} flex items-center justify-center gap-space-xs`}>
-          <span>Conectează-te</span>
+        <Link href="/profile" className={`${primaryButton} flex items-center justify-center gap-space-xs`}>
+          <span>Mergi la contul tău</span>
           <Icon node={ArrowRight} className="h-[18px] w-[18px]" />
         </Link>
 
@@ -73,11 +80,43 @@ export default function ConfirmEmail({ token, email }: { token: string; email: s
   }
 
   return (
-    <AuthCard audience="citizen" title="Se confirmă emailul">
-      <p className="flex items-center gap-space-sm font-body-sm text-body-sm text-on-surface-variant">
-        <Icon node={MailIcon} className="h-4 w-4 shrink-0 animate-pulse text-primary" />
-        Confirmăm adresa <span className="break-all font-medium">{email}</span>...
-      </p>
+    <AuthCard audience="citizen" title="Confirmă emailul">
+      <form onSubmit={submit} className="flex flex-col gap-space-md">
+        <p className="font-body-sm text-body-sm text-on-surface-variant">
+          Scrie parola aleasă la înregistrare ca să confirmi adresa{" "}
+          <span className="break-all font-medium text-on-surface">{email}</span>.
+        </p>
+        <div className="flex flex-col gap-1.5">
+          <label htmlFor="verify-password" className={labelClass}>
+            Parola
+          </label>
+          <input
+            id="verify-password"
+            type="password"
+            autoComplete="current-password"
+            autoFocus
+            required
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            className={inputClass}
+          />
+        </div>
+        {wrong && (
+          <p role="alert" className="font-body-sm text-body-sm text-error">
+            {wrong}
+          </p>
+        )}
+        <button type="submit" disabled={busy} className={primaryButton}>
+          {busy ? "Se confirmă..." : "Confirmă contul"}
+        </button>
+        <p className="font-body-sm text-body-sm text-on-surface-variant">
+          Nu tu ai făcut înregistrarea sau ai uitat parola?{" "}
+          <Link href="/sign-up" className={linkClass}>
+            Înregistrează-te din nou
+          </Link>
+          , iar linkul acesta nu va mai conta.
+        </p>
+      </form>
     </AuthCard>
   );
 }

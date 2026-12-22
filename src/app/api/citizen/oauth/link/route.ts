@@ -8,11 +8,11 @@ import { startCitizenSession } from "@/features/citizens/session";
 import { checkSecondFactor } from "@/features/two-factor/store";
 import { appUrl, canSendMail, oauthLinkMail, sendMail } from "@/server/mail";
 import { safeNext } from "@/server/http/redirect";
-import { clientInfo } from "@/server/http/request";
+import { limitKey } from "@/server/http/request";
 import { fail, json, tooMany } from "@/server/http/responses";
 import { sameOrigin } from "@/server/security/csrf";
 import { verifyPassword } from "@/server/security/password";
-import { clearLimit, peek, recordFailure, rules } from "@/server/security/rate-limit";
+import { clearLimit, release, reserve, rules } from "@/server/security/rate-limit";
 import { safeRoute } from "@/server/http/safe-route";
 
 export const runtime = "nodejs";
@@ -37,21 +37,17 @@ async function handlePost(req: Request) {
   if (!parsed.success) return fail(400, "Scrie parola contului tău Aici.");
   const { password, code } = parsed.data;
 
-  const ipKey = clientInfo(req).ip ?? "unknown";
-  const [byUser, byIp] = await Promise.all([
-    peek(rules.oauthLink, pending.userId),
-    peek(rules.citizenLoginIp, ipKey),
-  ]);
-  if (byUser.blocked || byIp.blocked) {
-    return tooMany(Math.max(byUser.retryAfter, byIp.retryAfter));
+  const ipKey = limitKey(req);
+  const byUser = await reserve(rules.oauthLink, pending.userId);
+  if (byUser.blocked) return tooMany(byUser.retryAfter);
+  const byIp = await reserve(rules.citizenLoginIp, ipKey);
+  if (byIp.blocked) {
+    await release(rules.oauthLink, pending.userId);
+    return tooMany(byIp.retryAfter);
   }
 
   const passwordOk = await verifyPassword(pending.passwordHash, password);
   if (!passwordOk) {
-    await Promise.all([
-      recordFailure(rules.oauthLink, pending.userId),
-      recordFailure(rules.citizenLoginIp, ipKey),
-    ]);
     await auditCitizen("citizen.oauth_link", "failure", pending.userId, {
       provider: pending.provider,
       reason: "wrong_password",
@@ -59,18 +55,19 @@ async function handlePost(req: Request) {
     return fail(401, "Parola nu este corectă.");
   }
 
+  await Promise.all([release(rules.oauthLink, pending.userId), release(rules.citizenLoginIp, ipKey)]);
+
   // Only reveal that the account has 2FA after the password has already been verified.
   if (pending.twoFactor) {
     if (!code) {
       return json({ needCode: true });
     }
     const tfKey = `citizen:${pending.userId}`;
-    const tfLimit = await peek(rules.twoFactorLogin, tfKey);
+    const tfLimit = await reserve(rules.twoFactorLogin, tfKey);
     if (tfLimit.blocked) return tooMany(tfLimit.retryAfter);
 
     const used = await checkSecondFactor("citizen", pending.userId, code);
     if (!used) {
-      await recordFailure(rules.twoFactorLogin, tfKey);
       await auditCitizen("citizen.oauth_link", "failure", pending.userId, {
         provider: pending.provider,
         reason: "wrong_2fa_code",

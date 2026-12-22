@@ -51,6 +51,20 @@ export async function endOtherCitizenSessions(userId: string) {
   await sql`delete from citizen_sessions where user_id = ${userId} and token_hash <> ${sha256(token)}`;
 }
 
+// A session opened in the last 10 minutes stands in for the password on accounts without one.
+const RECENT_MINUTES = 10;
+
+export async function signedInRecently(): Promise<boolean> {
+  const token = (await cookies()).get(CITIZEN_COOKIE)?.value;
+  if (!token || !tokenShape.test(token)) return false;
+  const [row] = await sql`
+    select 1 from citizen_sessions
+    where token_hash = ${sha256(token)} and expires_at > now() and idle_expires_at > now()
+      and created_at > now() - ${RECENT_MINUTES}::int * interval '1 minute'
+  `;
+  return Boolean(row);
+}
+
 // Checked against the database on every request, once per render thanks to cache().
 export const currentCitizen = cache(async (): Promise<Citizen | null> => {
   const token = (await cookies()).get(CITIZEN_COOKIE)?.value;

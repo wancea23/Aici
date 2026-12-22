@@ -1,7 +1,7 @@
 import { after } from "next/server";
 import { z } from "zod";
 import { sameOrigin } from "@/server/security/csrf";
-import { clientInfo } from "@/server/http/request";
+import { limitKey } from "@/server/http/request";
 import { fail, json, tooMany } from "@/server/http/responses";
 import { peek, recordFailure, rules } from "@/server/security/rate-limit";
 import { hashPassword, validateNewPassword } from "@/server/security/password";
@@ -23,7 +23,7 @@ async function handlePost(req: Request) {
 
   const parsed = input.safeParse(await req.json().catch(() => null));
   if (!parsed.success) return fail(400, "Alege o parolă.");
-  const ipKey = clientInfo(req).ip ?? "unknown";
+  const ipKey = limitKey(req);
 
   const limit = await peek(rules.tokenIp, ipKey);
   if (limit.blocked) return tooMany(limit.retryAfter);

@@ -50,7 +50,8 @@ async function handlePost(req: Request, { params }: { params: Promise<{ id: stri
     const token = await createResetLink(target.id, target.email, auth.user.id);
     result = { link: linkFor(req, "/reset-password", token) };
   } else {
-    await applyStaffAction(target.id, data.action, data.action === "role" ? data.role : undefined);
+    const done = await applyStaffAction(target.id, data.action, data.action === "role" ? data.role : undefined);
+    if (!done) return fail(409, "Trebuie să rămână cel puțin un administrator activ.");
   }
 
   await audit({

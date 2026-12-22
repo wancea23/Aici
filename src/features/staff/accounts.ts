@@ -154,8 +154,17 @@ export async function changePassword(userId: string, passwordHash: string) {
 export type StaffAction = "deactivate" | "reactivate" | "role" | "force_reset" | "reset_2fa";
 
 // Admin changes. Anything that changes what a person may do also ends their sessions.
-export async function applyStaffAction(userId: string, action: StaffAction, role?: Role) {
-  await sql.begin(async (tx) => {
+// Returns false, changing nothing, when it would leave the site without any active admin.
+export async function applyStaffAction(userId: string, action: StaffAction, role?: Role): Promise<boolean> {
+  return sql.begin(async (tx) => {
+    // The page already refuses changes to your own account, but two admins could remove each other
+    // in the same moment. The lock makes the second one wait and then count again.
+    if (action === "deactivate" || (action === "role" && role !== "admin")) {
+      const admins = await tx`
+        select id from staff_users where role = 'admin' and is_active order by id for update
+      `;
+      if (admins.length > 0 && admins.every((admin) => admin.id === userId)) return false;
+    }
     switch (action) {
       case "deactivate":
         await tx`update staff_users set is_active = false, updated_at = now() where id = ${userId}`;
@@ -183,6 +192,7 @@ export async function applyStaffAction(userId: string, action: StaffAction, role
     if (action !== "reactivate") {
       await tx`delete from staff_sessions where user_id = ${userId}`;
     }
+    return true;
   });
 }
 
