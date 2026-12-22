@@ -2,9 +2,8 @@ import { z } from "zod";
 import sql from "@/server/db/owner";
 import { sameOrigin } from "@/server/security/csrf";
 import { clientInfo } from "@/server/http/request";
-import { fail, json, tooMany } from "@/server/http/responses";
-import { challengeDue, clearLimit, peek, recordFailure, rules } from "@/server/security/rate-limit";
-import { verifyAltcha } from "@/server/security/altcha";
+import { fail, json } from "@/server/http/responses";
+import { openLogin } from "@/server/security/login-limit";
 import { burnPasswordCheck, hashPassword, needsRehash, verifyPassword } from "@/server/security/password";
 import { findStaffByEmail } from "@/features/staff/accounts";
 import { startSession } from "@/features/staff/session";
@@ -31,20 +30,9 @@ async function handlePost(req: Request) {
   const { email, password, altcha } = parsed.data;
 
   const client = clientInfo(req);
-  const ipKey = client.ip ?? "unknown";
   // The same counters apply whether or not the email exists, so they reveal nothing.
-  const accountKey = sha256(email.toLowerCase());
-
-  const [byIp, byAccount] = await Promise.all([
-    peek(rules.loginIp, ipKey),
-    peek(rules.loginAccount, accountKey),
-  ]);
-  if (byIp.blocked || byAccount.blocked) {
-    return tooMany(Math.max(byIp.retryAfter, byAccount.retryAfter));
-  }
-  if ((byIp.needsChallenge || byAccount.needsChallenge) && !(await verifyAltcha(altcha))) {
-    return fail(400, "Bifează verificarea de mai jos și încearcă din nou.", { challenge: true });
-  }
+  const attempt = await openLogin("staff", req, sha256(email.toLowerCase()), altcha);
+  if (attempt.refused) return attempt.refused;
 
   const user = await findStaffByEmail(email);
   const ok =
@@ -53,10 +41,6 @@ async function handlePost(req: Request) {
       : await burnPasswordCheck(password);
 
   if (!user || !ok) {
-    const [ipCount, accountCount] = await Promise.all([
-      recordFailure(rules.loginIp, ipKey),
-      recordFailure(rules.loginAccount, accountKey),
-    ]);
     await audit({
       action: "auth.login",
       status: "failure",
@@ -65,12 +49,10 @@ async function handlePost(req: Request) {
       client,
       details: { reason: !user ? "unknown_email" : user.is_active ? "wrong_password" : "inactive" },
     });
-    return fail(401, "Email sau parolă greșită.", {
-      challenge: challengeDue(rules.loginIp, ipCount) || challengeDue(rules.loginAccount, accountCount),
-    });
+    return fail(401, "Email sau parolă greșită.", { challenge: attempt.challengeNext });
   }
 
-  await clearLimit(rules.loginAccount, accountKey);
+  await attempt.passed();
   if (needsRehash(user.password_hash)) {
     const fresh = await hashPassword(password);
     await sql`update staff_users set password_hash = ${fresh}, updated_at = now() where id = ${user.id}`;

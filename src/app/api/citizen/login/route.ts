@@ -1,9 +1,7 @@
 import { z } from "zod";
 import { sameOrigin } from "@/server/security/csrf";
-import { clientInfo } from "@/server/http/request";
-import { fail, json, tooMany } from "@/server/http/responses";
-import { challengeDue, clearLimit, peek, recordFailure, rules } from "@/server/security/rate-limit";
-import { verifyAltcha } from "@/server/security/altcha";
+import { fail, json } from "@/server/http/responses";
+import { openLogin } from "@/server/security/login-limit";
 import { burnPasswordCheck, hashPassword, needsRehash, verifyPassword } from "@/server/security/password";
 import { auditCitizen, findCitizenByEmail, findPendingSignup, rehashCitizenPassword } from "@/features/citizens/accounts";
 import { startCitizenSession } from "@/features/citizens/session";
@@ -29,19 +27,8 @@ async function handlePost(req: Request) {
   if (!parsed.success) return fail(400, "Completează emailul și parola.");
   const { email, password, altcha } = parsed.data;
 
-  const ipKey = clientInfo(req).ip ?? "unknown";
-  const accountKey = emailIndex(email);
-
-  const [byIp, byAccount] = await Promise.all([
-    peek(rules.citizenLoginIp, ipKey),
-    peek(rules.citizenLoginAccount, accountKey),
-  ]);
-  if (byIp.blocked || byAccount.blocked) {
-    return tooMany(Math.max(byIp.retryAfter, byAccount.retryAfter));
-  }
-  if ((byIp.needsChallenge || byAccount.needsChallenge) && !(await verifyAltcha(altcha))) {
-    return fail(400, "Bifează verificarea de mai jos și încearcă din nou.", { challenge: true });
-  }
+  const attempt = await openLogin("citizen", req, emailIndex(email), altcha);
+  if (attempt.refused) return attempt.refused;
 
   // Exactly one hash in every case: the account's (when it has a password), the one of a sign up
   // still waiting for its link, or a dummy. OAuth-only accounts (password_hash = null) fall into
@@ -52,23 +39,18 @@ async function handlePost(req: Request) {
 
   // Only said once the password is right, so it tells a stranger nothing.
   if (ok && !user) {
+    await attempt.giveBack();
     return fail(403, "Nu ai confirmat încă emailul. Deschide linkul primit sau înregistrează-te din nou ca să primești altul.");
   }
 
   if (!ok || !user) {
-    const [ipCount, accountCount] = await Promise.all([
-      recordFailure(rules.citizenLoginIp, ipKey),
-      recordFailure(rules.citizenLoginAccount, accountKey),
-    ]);
     await auditCitizen("citizen.login", "failure", user?.id, {
       reason: !user ? "unknown_email" : !user.password_hash ? "oauth_only" : "wrong_password",
     });
-    return fail(401, "Email sau parolă greșită.", {
-      challenge: challengeDue(rules.citizenLoginIp, ipCount) || challengeDue(rules.citizenLoginAccount, accountCount),
-    });
+    return fail(401, "Email sau parolă greșită.", { challenge: attempt.challengeNext });
   }
 
-  await clearLimit(rules.citizenLoginAccount, accountKey);
+  await attempt.passed();
   if (user.password_hash && needsRehash(user.password_hash)) {
     await rehashCitizenPassword(user.id, await hashPassword(password));
   }

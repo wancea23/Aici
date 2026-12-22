@@ -1,9 +1,9 @@
 import { after } from "next/server";
 import { z } from "zod";
 import { sameOrigin } from "@/server/security/csrf";
-import { clientInfo } from "@/server/http/request";
+import { limitKey } from "@/server/http/request";
 import { fail, json, tooMany } from "@/server/http/responses";
-import { countAttempt, peek, rules } from "@/server/security/rate-limit";
+import { hit, peek, rules } from "@/server/security/rate-limit";
 import { verifyAltcha } from "@/server/security/altcha";
 import { hashPassword, validateNewPassword } from "@/server/security/password";
 import { auditCitizen, createSignup, findCitizenByEmail } from "@/features/citizens/accounts";
@@ -32,7 +32,7 @@ async function handlePost(req: Request) {
     return fail(503, "Înregistrarea nu merge acum. Încearcă mai târziu.");
   }
 
-  const ipKey = clientInfo(req).ip ?? "unknown";
+  const ipKey = limitKey(req);
   const emailKey = emailIndex(email);
   const [byIp, byEmail] = await Promise.all([
     peek(rules.registerIp, ipKey),
@@ -48,7 +48,9 @@ async function handlePost(req: Request) {
   const problem = await validateNewPassword(password, email, "citizen");
   if (problem) return fail(400, problem);
 
-  await Promise.all([countAttempt(rules.registerIp, ipKey), countAttempt(rules.registerEmail, emailKey)]);
+  // Counted and checked again in one step, so requests sent together can't all send an email.
+  const [ipHit, emailHit] = await Promise.all([hit(rules.registerIp, ipKey), hit(rules.registerEmail, emailKey)]);
+  if (ipHit.blocked || emailHit.blocked) return tooMany(Math.max(ipHit.retryAfter, emailHit.retryAfter));
 
   // Everything that depends on whether the address already has an account runs after the
   // answer is sent, so neither the answer nor its timing gives that away. The owner of the

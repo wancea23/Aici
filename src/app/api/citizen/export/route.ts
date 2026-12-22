@@ -2,7 +2,7 @@ import { auditCitizen } from "@/features/citizens/accounts";
 import { exportCitizenData } from "@/features/citizens/personal-data";
 import { currentCitizen } from "@/features/citizens/session";
 import { fail, tooMany } from "@/server/http/responses";
-import { countAttempt, peek, rules } from "@/server/security/rate-limit";
+import { hit, rules } from "@/server/security/rate-limit";
 import { safeRoute } from "@/server/http/safe-route";
 
 export const runtime = "nodejs";
@@ -14,9 +14,8 @@ async function handleGet() {
   const citizen = await currentCitizen();
   if (!citizen) return fail(401, "Autentifică-te ca să descarci datele.");
 
-  const limit = await peek(rules.citizenExport, citizen.id);
+  const limit = await hit(rules.citizenExport, citizen.id);
   if (limit.blocked) return tooMany(limit.retryAfter);
-  await countAttempt(rules.citizenExport, citizen.id);
 
   const data = await exportCitizenData(citizen.id);
   await auditCitizen("citizen.data_export", "success", citizen.id);

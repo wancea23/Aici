@@ -21,7 +21,7 @@ import { appUrl, canSendMail, sendMail, twoFactorMail } from "@/server/mail";
 import { audit } from "@/server/security/audit";
 import { sameOrigin } from "@/server/security/csrf";
 import { verifyPassword } from "@/server/security/password";
-import { clearLimit, peek, recordFailure, rules } from "@/server/security/rate-limit";
+import { clearLimit, release, reserve, rules } from "@/server/security/rate-limit";
 
 // What the citizen and the staff routes for two-step sign in share. Each route file is one
 // line that calls these with its kind of account, so the two can't drift apart.
@@ -110,15 +110,15 @@ export async function setupRoute(req: Request, kind: AccountKind) {
   if (!parsed.success) return fail(400, "Scrie parola.");
 
   const limitKey = `${kind}:${who.id}`;
-  const limit = await peek(rules.twoFactorManage, limitKey);
+  const limit = await reserve(rules.twoFactorManage, limitKey);
   if (limit.blocked) return tooMany(limit.retryAfter);
 
   if (!(await verifyPassword(who.passwordHash, parsed.data.password))) {
-    await recordFailure(rules.twoFactorManage, limitKey);
     await log(kind, req, "2fa_setup", "failure", who.id, { reason: "wrong_password" });
     return fail(401, "Parola nu este corectă.");
   }
 
+  await release(rules.twoFactorManage, limitKey);
   const setup = await startSetup(kind, who.id, who.email);
   if (!setup) return fail(409, "Verificarea în doi pași este deja activă.");
   return json({ key: setup.key, uri: setup.uri, qr: qrPath(setup.uri) });
@@ -135,12 +135,11 @@ export async function confirmRoute(req: Request, kind: AccountKind) {
   if (!parsed.success) return fail(400, "Scrie codul din aplicație.");
 
   const limitKey = `${kind}:${who.id}`;
-  const limit = await peek(rules.twoFactorManage, limitKey);
+  const limit = await reserve(rules.twoFactorManage, limitKey);
   if (limit.blocked) return tooMany(limit.retryAfter);
 
   const codes = await confirmSetup(kind, who.id, parsed.data.code.replace(/\s/g, ""));
   if (!codes) {
-    await recordFailure(rules.twoFactorManage, limitKey);
     await log(kind, req, "2fa_enable", "failure", who.id, { reason: "wrong_code" });
     return fail(400, "Codul nu se potrivește. Scrie codul nou din aplicație și verifică ora telefonului.");
   }
@@ -166,13 +165,12 @@ export async function disableRoute(req: Request, kind: AccountKind) {
   if (!parsed.success) return fail(400, "Scrie parola și codul din aplicație.");
 
   const limitKey = `${kind}:${who.id}`;
-  const limit = await peek(rules.twoFactorManage, limitKey);
+  const limit = await reserve(rules.twoFactorManage, limitKey);
   if (limit.blocked) return tooMany(limit.retryAfter);
 
   const passwordOk = await verifyPassword(who.passwordHash, parsed.data.password);
   const used = passwordOk ? await checkSecondFactor(kind, who.id, parsed.data.code) : null;
   if (!used) {
-    await recordFailure(rules.twoFactorManage, limitKey);
     await log(kind, req, "2fa_disable", "failure", who.id, { reason: passwordOk ? "wrong_code" : "wrong_password" });
     return fail(401, "Parola sau codul nu este corect.");
   }
@@ -196,12 +194,11 @@ export async function loginCodeRoute(req: Request, kind: AccountKind) {
   if (!challenge) return restart();
 
   const limitKey = `${kind}:${challenge.userId}`;
-  const limit = await peek(rules.twoFactorLogin, limitKey);
+  const limit = await reserve(rules.twoFactorLogin, limitKey);
   if (limit.blocked) return tooMany(limit.retryAfter);
 
   const used = await checkSecondFactor(kind, challenge.userId, parsed.data.code);
   if (!used) {
-    await recordFailure(rules.twoFactorLogin, limitKey);
     await log(kind, req, "login", "failure", challenge.userId, { reason: "wrong_code" });
     return fail(401, "Cod greșit sau deja folosit. Așteaptă codul următor din aplicație.");
   }

@@ -1,10 +1,9 @@
 import "server-only";
-import { CappedMap, createChallenge, randomInt, verifySolution, type Payload } from "altcha-lib";
+import { createChallenge, randomInt, verifySolution, type Payload } from "altcha-lib";
 import { deriveKey } from "altcha-lib/algorithms/pbkdf2";
 import { serverEnv } from "@/server/env";
-
-// Signatures already accepted, so one solved puzzle can't be replayed.
-const used = new CappedMap<string, true>({ maxSize: 10_000 });
+import { hit, rules } from "@/server/security/rate-limit";
+import { sha256 } from "@/server/security/tokens";
 
 // Proof of work instead of a third party captcha: nothing about the visitor leaves our server.
 export function newChallenge() {
@@ -30,8 +29,7 @@ export async function verifyAltcha(payload: unknown): Promise<boolean> {
   }
 
   const signature = data?.challenge?.signature;
-  if (typeof signature !== "string" || !data.solution || used.has(signature)) return false;
-  used.set(signature, true);
+  if (typeof signature !== "string" || !data.solution) return false;
 
   try {
     const result = await verifySolution({
@@ -40,8 +38,12 @@ export async function verifyAltcha(payload: unknown): Promise<boolean> {
       deriveKey,
       hmacSignatureSecret: serverEnv().ALTCHA_HMAC_KEY,
     });
-    return result.verified && !result.expired;
+    if (!result.verified || result.expired) return false;
   } catch {
     return false;
   }
+
+  // One solved puzzle works once. Kept in the database, not in memory: on Vercel the next request
+  // may land on another copy of the server, which wouldn't know the puzzle was already used.
+  return !(await hit(rules.altchaUsed, sha256(signature.toLowerCase()))).blocked;
 }

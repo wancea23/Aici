@@ -4,13 +4,13 @@ import { readDescription } from "@/features/reports/queries";
 import { openGroupsNear } from "@/features/reports/duplicates";
 import { withAccess } from "@/server/db/access";
 import { publicDetails } from "@/server/env";
-import { clientInfo } from "@/server/http/request";
+import { limitKey } from "@/server/http/request";
 import { hit, rules } from "@/server/security/rate-limit";
 import { tooMany } from "@/server/http/responses";
 import { safeRoute } from "@/server/http/safe-route";
 
 async function handleGet(req: NextRequest) {
-  const ipKey = clientInfo(req).ip ?? "unknown";
+  const ipKey = limitKey(req);
   const limit = await hit(rules.nearbyIp, ipKey);
   if (limit.blocked) return tooMany(limit.retryAfter);
 
