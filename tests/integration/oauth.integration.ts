@@ -196,21 +196,28 @@ async function postJson(jar: Jar, path: string, body: unknown) {
   return { status: res.status, data: (await res.json().catch(() => ({}))) as Record<string, unknown> };
 }
 
+type Provider = "google" | "facebook" | "github";
+
 // Walks the full browser redirect cycle: start -> mock provider authorize -> callback.
-async function runOAuthFlow(
-  jar: Jar,
-  provider: "google" | "facebook" | "github",
-  user: MockUser,
-  query = ""
-) {
-  nextMockUser = user;
+async function runOAuthFlow(jar: Jar, provider: Provider, user: MockUser, query = "") {
   const startRes = await fetch(`${BASE_URL}/api/citizen/oauth/${provider}${query}`, {
     headers: { Cookie: jar.header() },
     redirect: "manual",
   });
   jar.store(startRes);
   assert.equal(startRes.status, 302, `start ${provider} should redirect`);
-  const authLocation = startRes.headers.get("location")!;
+  return finishOAuthFlow(jar, provider, user, startRes.headers.get("location")!);
+}
+
+// The same cycle started from /profile, where the owner confirms with the password first.
+async function runLinkFlow(jar: Jar, provider: Provider, user: MockUser, proof: Record<string, string> = {}) {
+  const start = await postJson(jar, `/api/citizen/oauth/${provider}`, proof);
+  assert.equal(start.status, 200, `link ${provider} should answer with the address: ${start.data.error}`);
+  return finishOAuthFlow(jar, provider, user, start.data.url as string);
+}
+
+async function finishOAuthFlow(jar: Jar, provider: Provider, user: MockUser, authLocation: string) {
+  nextMockUser = user;
   assert.ok(authLocation.startsWith(`${mockBase}/${provider}/authorize`));
 
   const providerRes = await fetch(authLocation, { redirect: "manual" });
@@ -369,7 +376,7 @@ test("OAuth conflict isolation: OAuth-only does not auto-merge across providers,
   assert.ok(!conflictJar.has("aici_citizen"), "no session may open on cross-provider conflict");
 
   // User A links GitHub explicitly from /profile while signed in.
-  const linkA = await runOAuthFlow(jarA, "github", { id: githubIdA, email: emailA, emailVerified: true }, "?mode=link");
+  const linkA = await runLinkFlow(jarA, "github", { id: githubIdA, email: emailA, emailVerified: true });
   assert.equal(linkA.status, 302);
   assert.ok(linkA.location.includes("oauth_linked=github"), linkA.location);
 
@@ -386,7 +393,7 @@ test("OAuth conflict isolation: OAuth-only does not auto-merge across providers,
   const jarB = new Jar();
   await runOAuthFlow(jarB, "facebook", { id: fbIdB, email: emailB, emailVerified: true });
   assert.ok(jarB.has("aici_citizen"));
-  const steal = await runOAuthFlow(jarB, "github", { id: githubIdA, email: emailB, emailVerified: true }, "?mode=link");
+  const steal = await runLinkFlow(jarB, "github", { id: githubIdA, email: emailB, emailVerified: true });
   assert.equal(steal.status, 302);
   assert.ok(steal.location.includes("oauth_error=linked_to_other"), steal.location);
 });
@@ -518,4 +525,75 @@ test("OAuth protocol attacks (login CSRF, state replay, provider mix-up, unverif
   // 5. User cancel returns cancelled error cleanly.
   const cancelRes = await runOAuthFlow(new Jar(), "google", { id: "x", cancel: true });
   assert.ok(cancelRes.location.includes("oauth_error=cancelled"));
+});
+
+test("A borrowed session can't add a way to sign in, and a password reset removes the connected ones", async () => {
+  const { default: sql } = await loadOwner();
+  const { hashPassword } = await import("../../src/server/security/password");
+  const { emailIndex, encryptText } = await import("../../src/server/security/crypto");
+  const { createPasswordReset } = await import("../../src/features/citizens/accounts");
+
+  const userId = randomUUID();
+  const email = `oauth-steal-${userId.slice(0, 8)}@example.test`;
+  const password = "ParolaSigura!2026#Test";
+  createdCitizenIds.push(userId);
+  touchedEmails.push(email);
+  await sql`
+    insert into citizen_users (id, email_hash, email, password_hash)
+    values (${userId}, ${emailIndex(email)}, ${encryptText(email, `citizen:${userId}:email`)}, ${await hashPassword(password)})
+  `;
+  const linkedCount = async () =>
+    (await sql`select 1 from citizen_identities where user_id = ${userId}`).length;
+
+  const desk = new Jar();
+  assert.equal((await postJson(desk, "/api/citizen/login", { email, password })).status, 200);
+
+  // The old way in, a plain link, no longer starts anything.
+  const byLink = await fetch(`${BASE_URL}/api/citizen/oauth/github?mode=link`, {
+    headers: { Cookie: desk.header() },
+    redirect: "manual",
+  });
+  assert.equal(byLink.headers.get("location"), `${ORIGIN}/profile#setari`);
+
+  // Only the session, no password or a wrong one: refused, nothing connected.
+  assert.equal((await postJson(desk, "/api/citizen/oauth/github", {})).status, 401);
+  assert.equal((await postJson(desk, "/api/citizen/oauth/github", { password: "GresitaDeTot!1" })).status, 401);
+  assert.equal(await linkedCount(), 0);
+
+  // With the password it works, and that GitHub account can sign in.
+  const github: MockUser = { id: String(Math.floor(Math.random() * 900_000) + 100_000), email: null };
+  const linked = await runLinkFlow(desk, "github", github, { password });
+  assert.ok(linked.location.includes("oauth_linked=github"), linked.location);
+  assert.equal(await linkedCount(), 1);
+
+  // After a reset from the email link neither the session nor the GitHub account opens it.
+  const token = await createPasswordReset(userId);
+  const newPassword = "AltaParolaSigura!2026#Test";
+  assert.equal((await postJson(new Jar(), "/api/citizen/reset", { token, password: newPassword })).status, 200);
+  assert.equal(await linkedCount(), 0);
+  assert.equal((await postJson(desk, "/api/citizen/oauth/github", { password: newPassword })).status, 401);
+  const thief = new Jar();
+  await runOAuthFlow(thief, "github", github);
+  assert.ok(!thief.has("aici_citizen"), "a login connected before the reset must not open the account");
+});
+
+test("Accounts without a password need a fresh sign in to connect a provider or delete the account", async () => {
+  const { default: sql } = await loadOwner();
+  const { emailIndex } = await import("../../src/server/security/crypto");
+  const email = `oauth-old-${randomUUID().slice(0, 8)}@example.test`;
+  touchedEmails.push(email);
+
+  const jar = new Jar();
+  await runOAuthFlow(jar, "google", { id: `g-${randomUUID()}`, email, emailVerified: true });
+  assert.ok(jar.has("aici_citizen"));
+
+  // the same session, half an hour later
+  await sql`
+    update citizen_sessions set created_at = now() - interval '30 minutes'
+    where user_id = (select id from citizen_users where email_hash = ${emailIndex(email)})
+  `;
+  assert.equal((await postJson(jar, "/api/citizen/oauth/github", {})).status, 401);
+  assert.equal((await postJson(jar, "/api/citizen/delete", { email, confirm: "STERGE" })).status, 401);
+  const left = await sql`select 1 from citizen_users where email_hash = ${emailIndex(email)}`;
+  assert.equal(left.length, 1, "the account must still be there");
 });
