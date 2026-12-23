@@ -10,7 +10,7 @@ test("every integration test file is started by a CI step", () => {
   const patterns = Object.entries(scripts)
     .filter(([name]) => new RegExp(`^\\s*(- )?run: npm run ${name}\\s*$`, "m").test(ci))
     .flatMap(([, command]) => command.match(/tests\/[^\s"']+/g) ?? [])
-    .map((glob) => new RegExp(`^${glob.replace(/[.]/g, "\\.").replace(/\*/g, "[^/]*")}$`));
+    .map((glob) => new RegExp(`^${glob.replace(/[.\\]/g, "\\$&").replace(/\*/g, "[^/]*")}$`));
   assert.ok(patterns.length > 0);
 
   const files = readdirSync("tests/integration").filter((name) => name.endsWith(".integration.ts"));

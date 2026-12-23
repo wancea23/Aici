@@ -126,6 +126,6 @@ test("pages that show personal data carry the content security policy too", asyn
     assert.ok(nonce, `${path} needs a script-src with a nonce`);
     assert.ok(!/script-src [^;]*'unsafe-(inline|eval)'/.test(csp), path);
     // every script tag of the page carries exactly this nonce
-    for (const [tag] of res.text.matchAll(/<script\b[^>]*>/g)) assert.ok(tag.includes(`nonce="${nonce}"`), `${path}: ${tag}`);
+    for (const [tag] of res.text.matchAll(/<script\b[^>]*>/gi)) assert.ok(tag.includes(`nonce="${nonce}"`), `${path}: ${tag}`);
   }
 });
