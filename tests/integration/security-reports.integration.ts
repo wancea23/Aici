@@ -64,17 +64,23 @@ async function withDetailsOff(run: (base: string) => Promise<void>) {
 }
 
 test("while PUBLIC_DETAILS is off no description and no photo reaches the public", async () => {
+  const { default: sql } = await loadOwner();
   const { listPublicReports } = await import("../../src/features/reports/queries");
   const text = "vecinul de la 12 face gunoi";
   const open = await newReport(null, "nou", text);
   const rejected = await newReport(null, "respins");
+  // A place of its own: the nearby answer holds 5 reports at most, and the other tests leave more
+  // than that at the default point, so this one was sometimes left out.
+  const lat = (46 + Math.random()).toFixed(3);
+  const lng = (28 + Math.random()).toFixed(3);
+  await sql`update reports set geom = ST_SetSRID(ST_MakePoint(${lng}, ${lat}), 4326) where id = ${open}`;
 
   const list = await listPublicReports(false, 1000);
   const pin = list.find((r) => r.id === open);
   assert.deepEqual(Object.keys(pin!).sort(), ["category", "count", "created_at", "id", "lat", "lng", "status"]);
   assert.ok(!list.some((r) => r.id === rejected));
 
-  const nearby = "/api/reports/nearby?category=groapa&lat=47.012&lng=28.854";
+  const nearby = `/api/reports/nearby?category=groapa&lat=${lat}&lng=${lng}`;
   assert.ok((await call(nearby)).text.includes(open), "the report is found");
   await withDetailsOff(async (base) => {
     const groups = (await (await fetch(`${base}${nearby}`)).json()) as { description: string }[];
