@@ -18,7 +18,10 @@ export function poolOptions(url: string): postgres.Options<Record<string, postgr
     idle_timeout: 20,
     max_lifetime: 60 * 30,
     connect_timeout: 10,
-    ssl: useSsl ? "require" : undefined,
+    // "require" only encrypts and accepts any certificate, so someone between Vercel and Neon
+    // could pose as the database. "verify-full" also checks the certificate and the host name.
+    // Neon's certificate is public (Let's Encrypt); other providers may need their own file first.
+    ssl: /neon\.tech/.test(url) ? "verify-full" : useSsl ? "require" : undefined,
     // Without prepared statements every query with a parameter costs two trips to the database
     // (one to ask the parameter types, one to run it) and can't be sent together with the next.
     // On by default for a direct address, off for a pooled one; DB_PREPARE=true/false decides.

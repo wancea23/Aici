@@ -165,6 +165,8 @@ export async function exportCitizenData(citizenId: string): Promise<CitizenExpor
 export async function deleteCitizenAccount(citizenId: string, email: string) {
   await sql.begin(async (tx) => {
     await tx`delete from citizen_signups where email_hash = ${emailIndex(email)}`;
+    // the only table without a foreign key, since it holds staff sign ins too
+    await tx`delete from login_challenges where account_type = 'citizen' and user_id = ${citizenId}`;
     await tx`delete from citizen_users where id = ${citizenId}`;
   });
 }

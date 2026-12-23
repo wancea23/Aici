@@ -1,11 +1,172 @@
 // Brings an existing database up to date with this version of the app. Safe to run twice.
 //   npm run db:migrate
 // Run it once everyone is on this version: older code can't read encrypted reports.
+import type { TransactionSql } from "postgres";
 import sql from "@/server/db/owner";
 import { decryptBytes, encryptBytes, encryptText, isEncryptedBytes, isEncryptedText } from "@/server/security/crypto";
 import { photoFingerprint } from "@/features/photos/fingerprint";
 
 const coarse = (x: number) => Math.round(x * 1000) / 1000;
+
+// Who may read and write which reports. It starts from nothing every time: with "create if not
+// exists" alone, a policy changed in the code, or a right added by hand, stayed in the old
+// database forever. One transaction, so the running site never sees the moment without rules.
+async function resetAccess(sql: TransactionSql) {
+  await sql`
+    do $$
+    declare
+      t text;
+      p record;
+    begin
+      for t in select tablename from pg_tables where schemaname = 'public' and tableowner = current_user loop
+        if exists (select 1 from pg_roles where rolname = 'app_data') then
+          execute format('revoke all on %I from app_data', t);
+        end if;
+        if exists (select 1 from pg_roles where rolname = 'app_public') then
+          execute format('revoke all on %I from app_public', t);
+        end if;
+      end loop;
+      for p in select policyname, tablename from pg_policies
+               where schemaname = 'public' and tablename in ('reports', 'report_photos', 'report_events') loop
+        execute format('drop policy %I on %I', p.policyname, p.tablename);
+      end loop;
+    end $$
+  `;
+
+  // app_data: the role ordinary app queries run as, so row-level security actually applies
+  // (it never applies to the owner role this script itself connects as). Structure and
+  // policies mirror db/init.sql exactly; see the comments there for what each one does.
+  await sql`
+    do $$
+    begin
+      if not exists (select 1 from pg_roles where rolname = 'app_data') then
+        create role app_data login;
+      end if;
+    end $$
+  `;
+  await sql`grant usage on schema public to app_data`;
+  await sql`grant select, insert, update on reports to app_data`;
+  await sql`grant select, insert on report_photos to app_data`;
+  await sql`
+    do $$
+    begin
+      if not exists (select 1 from pg_roles where rolname = 'app_public') then
+        create role app_public nologin;
+      end if;
+    end $$
+  `;
+  await sql`grant app_public to app_data`;
+  await sql`grant usage on schema public to app_public`;
+  await sql`
+    grant select (id, category, description, status, geom, duplicate_of, created_at, cell)
+    on reports to app_public
+  `;
+  await sql`alter table reports enable row level security`;
+  await sql`alter table report_photos enable row level security`;
+  await sql`
+    do $$
+    begin
+      if not exists (select 1 from pg_policies where tablename = 'reports' and policyname = 'reports_staff_all') then
+        create policy reports_staff_all on reports for all
+          using (current_setting('app.is_staff', true) = 'true')
+          with check (current_setting('app.is_staff', true) = 'true');
+      end if;
+      if not exists (select 1 from pg_policies where tablename = 'reports' and policyname = 'reports_owner_select') then
+        create policy reports_owner_select on reports for select
+          using (
+            citizen_id is not null
+            and citizen_id = nullif(current_setting('app.citizen_id', true), '')::uuid
+          );
+      end if;
+      if not exists (select 1 from pg_policies where tablename = 'reports' and policyname = 'reports_public_select') then
+        create policy reports_public_select on reports for select
+          using (status <> 'respins');
+      end if;
+      if not exists (select 1 from pg_policies where tablename = 'reports' and policyname = 'reports_insert') then
+        create policy reports_insert on reports for insert
+          with check (
+            status = 'nou'
+            and duplicate_of is null
+            and (
+              citizen_id is null
+              or citizen_id = nullif(current_setting('app.citizen_id', true), '')::uuid
+            )
+          );
+      end if;
+      if not exists (select 1 from pg_policies where tablename = 'report_photos' and policyname = 'report_photos_select') then
+        create policy report_photos_select on report_photos for select
+          using (
+            exists (
+              select 1 from reports r
+              where r.id = report_photos.report_id
+                and (
+                  current_setting('app.is_staff', true) = 'true'
+                  or (r.citizen_id is not null and r.citizen_id = nullif(current_setting('app.citizen_id', true), '')::uuid)
+                  or (current_setting('app.public_details', true) = 'true' and r.status <> 'respins')
+                )
+            )
+          );
+      end if;
+      if not exists (select 1 from pg_policies where tablename = 'report_photos' and policyname = 'report_photos_insert') then
+        create policy report_photos_insert on report_photos for insert
+          with check (
+            exists (
+              select 1 from reports r
+              where r.id = report_photos.report_id
+                and (r.citizen_id is null or r.citizen_id = nullif(current_setting('app.citizen_id', true), '')::uuid)
+            )
+          );
+      end if;
+    end $$
+  `;
+  // The history of each report, the same as in init.sql.
+  await sql`
+    create table if not exists report_events (
+      id uuid primary key,
+      report_id uuid not null references reports (id) on delete cascade,
+      status text not null,
+      previous_status text not null,
+      note text,
+      staff_id uuid references staff_users (id) on delete set null,
+      created_at timestamptz not null default now()
+    )
+  `;
+  await sql`create index if not exists report_events_report_idx on report_events (report_id, created_at)`;
+  await sql`
+    create or replace function report_events_append_only() returns trigger as $$
+    begin
+      raise exception 'report_events is append only';
+    end;
+    $$ language plpgsql
+  `;
+  await sql`
+    create or replace trigger report_events_no_change
+      before update on report_events
+      for each row execute function report_events_append_only()
+  `;
+  await sql`grant select, insert on report_events to app_data`;
+  await sql`alter table report_events enable row level security`;
+  await sql`
+    do $$
+    begin
+      if not exists (select 1 from pg_policies where tablename = 'report_events' and policyname = 'report_events_staff') then
+        create policy report_events_staff on report_events for all
+          using (current_setting('app.is_staff', true) = 'true')
+          with check (current_setting('app.is_staff', true) = 'true');
+      end if;
+      if not exists (select 1 from pg_policies where tablename = 'report_events' and policyname = 'report_events_owner_select') then
+        create policy report_events_owner_select on report_events for select
+          using (
+            exists (
+              select 1 from reports r
+              where r.id = report_events.report_id
+                and r.citizen_id = nullif(current_setting('app.citizen_id', true), '')::uuid
+            )
+          );
+      end if;
+    end $$
+  `;
+}
 
 async function main() {
   // Citizen accounts, the same tables as in init.sql.
@@ -166,152 +327,7 @@ async function main() {
   `;
   await sql`create index if not exists staff_rate_limits_last_idx on staff_rate_limits (last_attempt_at)`;
 
-  // app_data: the role ordinary app queries run as, so row-level security actually applies
-  // (it never applies to the owner role this script itself connects as). Structure and
-  // policies mirror db/init.sql exactly; see the comments there for what each one does.
-  await sql`
-    do $$
-    begin
-      if not exists (select 1 from pg_roles where rolname = 'app_data') then
-        create role app_data login;
-      end if;
-    end $$
-  `;
-  await sql`grant usage on schema public to app_data`;
-  await sql`grant select, insert, update on reports to app_data`;
-  await sql`grant select, insert on report_photos to app_data`;
-  await sql`
-    do $$
-    begin
-      if not exists (select 1 from pg_roles where rolname = 'app_public') then
-        create role app_public nologin;
-      end if;
-    end $$
-  `;
-  await sql`grant app_public to app_data`;
-  await sql`grant usage on schema public to app_public`;
-  await sql`
-    grant select (id, category, description, status, geom, duplicate_of, created_at, cell)
-    on reports to app_public
-  `;
-  await sql`alter table reports enable row level security`;
-  await sql`alter table report_photos enable row level security`;
-  await sql`
-    do $$
-    begin
-      if not exists (select 1 from pg_policies where tablename = 'reports' and policyname = 'reports_staff_all') then
-        create policy reports_staff_all on reports for all
-          using (current_setting('app.is_staff', true) = 'true')
-          with check (current_setting('app.is_staff', true) = 'true');
-      end if;
-      if not exists (select 1 from pg_policies where tablename = 'reports' and policyname = 'reports_owner_select') then
-        create policy reports_owner_select on reports for select
-          using (
-            citizen_id is not null
-            and citizen_id = nullif(current_setting('app.citizen_id', true), '')::uuid
-          );
-      end if;
-      if not exists (select 1 from pg_policies where tablename = 'reports' and policyname = 'reports_public_select') then
-        create policy reports_public_select on reports for select
-          using (status <> 'respins');
-      end if;
-      if not exists (select 1 from pg_policies where tablename = 'reports' and policyname = 'reports_insert') then
-        create policy reports_insert on reports for insert
-          with check (
-            status = 'nou'
-            and duplicate_of is null
-            and (
-              citizen_id is null
-              or citizen_id = nullif(current_setting('app.citizen_id', true), '')::uuid
-            )
-          );
-      end if;
-      if not exists (select 1 from pg_policies where tablename = 'report_photos' and policyname = 'report_photos_select') then
-        create policy report_photos_select on report_photos for select
-          using (
-            exists (
-              select 1 from reports r
-              where r.id = report_photos.report_id
-                and (
-                  current_setting('app.is_staff', true) = 'true'
-                  or (r.citizen_id is not null and r.citizen_id = nullif(current_setting('app.citizen_id', true), '')::uuid)
-                  or (current_setting('app.public_details', true) = 'true' and r.status <> 'respins')
-                )
-            )
-          );
-      end if;
-      if not exists (select 1 from pg_policies where tablename = 'report_photos' and policyname = 'report_photos_insert') then
-        create policy report_photos_insert on report_photos for insert
-          with check (
-            exists (
-              select 1 from reports r
-              where r.id = report_photos.report_id
-                and (r.citizen_id is null or r.citizen_id = nullif(current_setting('app.citizen_id', true), '')::uuid)
-            )
-          );
-      end if;
-    end $$
-  `;
-  // Databases made before the insert rule pinned the status and the group get it here.
-  await sql`
-    alter policy reports_insert on reports
-      with check (
-        status = 'nou'
-        and duplicate_of is null
-        and (
-          citizen_id is null
-          or citizen_id = nullif(current_setting('app.citizen_id', true), '')::uuid
-        )
-      )
-  `;
-
-  // The history of each report, the same as in init.sql.
-  await sql`
-    create table if not exists report_events (
-      id uuid primary key,
-      report_id uuid not null references reports (id) on delete cascade,
-      status text not null,
-      previous_status text not null,
-      note text,
-      staff_id uuid references staff_users (id) on delete set null,
-      created_at timestamptz not null default now()
-    )
-  `;
-  await sql`create index if not exists report_events_report_idx on report_events (report_id, created_at)`;
-  await sql`
-    create or replace function report_events_append_only() returns trigger as $$
-    begin
-      raise exception 'report_events is append only';
-    end;
-    $$ language plpgsql
-  `;
-  await sql`
-    create or replace trigger report_events_no_change
-      before update on report_events
-      for each row execute function report_events_append_only()
-  `;
-  await sql`grant select, insert on report_events to app_data`;
-  await sql`alter table report_events enable row level security`;
-  await sql`
-    do $$
-    begin
-      if not exists (select 1 from pg_policies where tablename = 'report_events' and policyname = 'report_events_staff') then
-        create policy report_events_staff on report_events for all
-          using (current_setting('app.is_staff', true) = 'true')
-          with check (current_setting('app.is_staff', true) = 'true');
-      end if;
-      if not exists (select 1 from pg_policies where tablename = 'report_events' and policyname = 'report_events_owner_select') then
-        create policy report_events_owner_select on report_events for select
-          using (
-            exists (
-              select 1 from reports r
-              where r.id = report_events.report_id
-                and r.citizen_id = nullif(current_setting('app.citizen_id', true), '')::uuid
-            )
-          );
-      end if;
-    end $$
-  `;
+  await sql.begin(resetAccess);
 
   // Only this script can actually set app_data's password, from a secret never committed.
   // Skipped, not failed, when it's missing — a later, unrelated migration shouldn't need it

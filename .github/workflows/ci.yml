@@ -128,6 +128,12 @@ jobs:
       - name: Run citizen OAuth (Google, Facebook, GitHub) and conflict integration tests
         run: npm run test:oauth
 
+      - name: Run the security regression tests (guards, CSRF, sessions, links, limits, grants)
+        run: npm run test:security
+
+      - name: Replay the attacks found in the security audit
+        run: npm run test:attacks
+
       - name: Run OWASP ZAP passive baseline scan
         uses: zaproxy/action-baseline@de8ad967d3548d44ef623df22cf95c3b0baf8b25 # v0.15.0
         with:

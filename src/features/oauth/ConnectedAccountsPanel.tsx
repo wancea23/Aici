@@ -10,7 +10,7 @@ import { formatDay } from "@/ui/format";
 import { providerLabels, type OAuthProvider } from "@/features/oauth/providers";
 import { canUnlinkProvider } from "@/features/oauth/decision";
 import type { LinkedIdentity } from "@/features/oauth/store";
-import { ghostButton, inset, tealButton } from "@/features/citizens/profile/tones";
+import { field, ghostButton, inset, tealButton } from "@/features/citizens/profile/tones";
 
 const small =
   "inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs font-semibold transition-colors disabled:opacity-50";
@@ -29,6 +29,11 @@ export default function ConnectedAccountsPanel({
   const router = useRouter();
   const [busyProvider, setBusyProvider] = useState<OAuthProvider | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // the provider being connected, while the panel asks for the password (and the 2FA code)
+  const [connecting, setConnecting] = useState<OAuthProvider | null>(null);
+  const [password, setPassword] = useState("");
+  const [code, setCode] = useState("");
+  const [needCode, setNeedCode] = useState(false);
 
   const byProvider = new Map(identities.map((item) => [item.provider, item]));
   const providers: OAuthProvider[] = [
@@ -51,6 +56,30 @@ export default function ConnectedAccountsPanel({
     }
     router.replace("/profile#setari");
     router.refresh();
+  }
+
+  function closeForm() {
+    setConnecting(null);
+    setPassword("");
+    setCode("");
+    setNeedCode(false);
+    setError(null);
+  }
+
+  async function connect(provider: OAuthProvider) {
+    setError(null);
+    setBusyProvider(provider);
+    const res = await sendJson(`/api/citizen/oauth/${provider}`, {
+      ...(password ? { password } : {}),
+      ...(code ? { code } : {}),
+    });
+    if (res.ok && typeof res.data.url === "string") {
+      window.location.assign(res.data.url);
+      return;
+    }
+    setBusyProvider(null);
+    if (res.data.needCode) setNeedCode(true);
+    if (!res.ok) setError(res.data.error ?? "Nu s-a putut conecta contul.");
   }
 
   return (
@@ -132,10 +161,69 @@ export default function ConnectedAccountsPanel({
                     {busyProvider === provider ? "Se deconectează..." : "Deconectează"}
                   </button>
                 ) : (
-                  <a href={`/api/citizen/oauth/${provider}?mode=link`} className={`${small} ${tealButton}`}>
+                  <button
+                    type="button"
+                    disabled={busyProvider !== null}
+                    aria-expanded={hasPassword ? connecting === provider : undefined}
+                    onClick={() => {
+                      closeForm();
+                      if (hasPassword) setConnecting(provider);
+                      else connect(provider);
+                    }}
+                    className={`${small} ${tealButton}`}
+                  >
                     <Icon node={Link2} className="h-3.5 w-3.5" />
                     Conectează
-                  </a>
+                  </button>
+                )}
+
+                {connecting === provider && !linked && (
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      connect(provider);
+                    }}
+                    className="w-full space-y-2 pt-1"
+                  >
+                    <label htmlFor="link-password" className="block text-xs text-slate-600 dark:text-slate-300">
+                      Scrie parola contului tău Aici ca să conectezi {label}.
+                    </label>
+                    <input
+                      id="link-password"
+                      type="password"
+                      autoComplete="current-password"
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      className={`px-3 py-2 ${field}`}
+                      autoFocus
+                      required
+                    />
+                    {needCode && (
+                      <>
+                        <label htmlFor="link-code" className="block text-xs text-slate-600 dark:text-slate-300">
+                          Codul din aplicația de autentificare
+                        </label>
+                        <input
+                          id="link-code"
+                          autoComplete="one-time-code"
+                          value={code}
+                          onChange={(e) => setCode(e.target.value)}
+                          className={`px-3 py-2 ${field}`}
+                          maxLength={32}
+                          autoFocus
+                          required
+                        />
+                      </>
+                    )}
+                    <div className="flex flex-wrap gap-2">
+                      <button type="submit" disabled={busyProvider !== null} className={`${small} ${tealButton}`}>
+                        {busyProvider === provider ? "Se conectează..." : "Continuă"}
+                      </button>
+                      <button type="button" onClick={closeForm} className={`${small} ${ghostButton}`}>
+                        Renunță
+                      </button>
+                    </div>
+                  </form>
                 )}
               </li>
             );

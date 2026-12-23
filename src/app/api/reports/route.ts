@@ -15,7 +15,7 @@ import {
   reportChallengeMessage,
 } from "@/features/reports/rate-limit";
 import { requireStaffApi } from "@/features/staff/dal";
-import { clientInfo } from "@/server/http/request";
+import { limitKey } from "@/server/http/request";
 import { hit, hitFree, peek, rules } from "@/server/security/rate-limit";
 import { verifyAltcha } from "@/server/security/altcha";
 import { fail, tooMany, waitText } from "@/server/http/responses";
@@ -40,7 +40,7 @@ async function handlePost(req: NextRequest) {
     return NextResponse.json({ error: "poza e prea mare" }, { status: 413 });
   }
 
-  const ipKey = clientInfo(req).ip ?? "unknown";
+  const ipKey = limitKey(req);
   const citizen = await currentCitizen();
 
   if (citizen) {
@@ -56,7 +56,9 @@ async function handlePost(req: NextRequest) {
     }
   }
 
-  const form = await req.formData();
+  // Not a form, or cut off for being too big without saying so in its header (chunked upload).
+  const form = await req.formData().catch(() => null);
+  if (!form) return NextResponse.json({ error: "date invalide" }, { status: 400 });
 
   if (!citizen) {
     const rawAltcha = form.get("altcha");

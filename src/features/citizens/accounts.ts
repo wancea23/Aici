@@ -141,7 +141,9 @@ export async function findPasswordReset(token: string): Promise<PasswordReset | 
 }
 
 // Using the link, saving the password and signing out every device happen together, so the
-// link works once and a session someone else may hold ends with the old password.
+// link works once and a session someone else may hold ends with the old password. Connected
+// Google, Facebook and GitHub logins go too, one of them may belong to that someone else. The
+// owner connects theirs again by clicking it once and typing the new password.
 export async function redeemPasswordReset(reset: PasswordReset, passwordHash: string): Promise<boolean> {
   return sql.begin(async (tx) => {
     const [taken] = await tx`
@@ -151,6 +153,9 @@ export async function redeemPasswordReset(reset: PasswordReset, passwordHash: st
     await tx`delete from citizen_password_resets where user_id = ${reset.userId}`;
     await tx`update citizen_users set password_hash = ${passwordHash}, updated_at = now() where id = ${reset.userId}`;
     await tx`delete from citizen_sessions where user_id = ${reset.userId}`;
+    await tx`delete from citizen_identities where user_id = ${reset.userId}`;
+    await tx`delete from oauth_pending_links where user_id = ${reset.userId}`;
+    await tx`delete from login_challenges where account_type = 'citizen' and user_id = ${reset.userId}`;
     return true;
   });
 }

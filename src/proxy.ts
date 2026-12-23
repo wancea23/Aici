@@ -57,5 +57,5 @@ export function proxy(req: NextRequest) {
 
 export const config = {
   // Everything except Next's own build files, which never render HTML.
-  matcher: ["/((?!_next/static|_next/image|favicon.ico|icon.svg).*)"],
+  matcher: ["/((?!_next/static|favicon.ico$|icon.svg$).*)"],
 };

@@ -10,13 +10,14 @@ import { safeRoute } from "@/server/http/safe-route";
 
 export const runtime = "nodejs";
 
-// Staff see every photo, and a citizen sees photos of reports they submitted. Faces and
-// plates aren't blurred yet, so anyone else sees one only while PUBLIC_DETAILS is on, and
+// Staff see every photo, and a citizen sees photos of reports they submitted. The automatic
+// blur can miss a face or a plate, so anyone else sees one only while PUBLIC_DETAILS is on, and
 // only for a report that's on the public map. Row-level security (see db/init.sql) is what
 // actually enforces this now: the select below simply returns nothing for anyone it doesn't
 // apply to, instead of the route working that out by hand.
 async function handleGet(_req: Request, { params }: { params: Promise<{ id: string }> }) {
-  const { id } = await params;
+  // The photo is encrypted together with its id in lower case, so capitals would fail to decrypt.
+  const id = (await params).id.toLowerCase();
   if (!isUuid(id)) {
     return new NextResponse("not found", { status: 404 });
   }

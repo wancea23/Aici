@@ -73,8 +73,8 @@ changes the database, run `npm run db:migrate` once. Running it again does no ha
 
 Citizens can still report without an account. Whoever wants one signs up at `/sign-up`
 with an email and a password, and gets a link by email. The account only exists once they open
-that link, and the page then says the email is verified. They sign in at `/sign-in` with the
-password chosen at sign up, and see their account at `/profile`.
+that link and type the password chosen at sign up; the page then says the email is verified and
+they are signed in. Their account is at `/profile`.
 
 When `GOOGLE_CLIENT_ID`/`GOOGLE_CLIENT_SECRET`, `FACEBOOK_CLIENT_ID`/`FACEBOOK_CLIENT_SECRET` or
 `GITHUB_CLIENT_ID`/`GITHUB_CLIENT_SECRET` are set, citizens can also sign in or connect their
@@ -85,7 +85,9 @@ of the immutable provider subject ID, never email alone, and OAuth access tokens
 immediately. To prevent OAuth pre-hijacking and account conflicts, a new provider never auto-links
 onto an existing account: existing email+password accounts must confirm their password (and 2FA
 code if enabled) at `/sign-in/link`, and accounts created through another social provider link
-new providers explicitly from `/profile`. Social sign in never bypasses Aici's own TOTP 2FA,
+new providers explicitly from `/profile`. Connecting one there asks for the password again (and
+the 2FA code), or for a sign in from the last 10 minutes on accounts without a password, and a
+password reset disconnects all of them. Social sign in never bypasses Aici's own TOTP 2FA,
 and staff accounts stay strictly separate (invite-only).
 
 Sending email needs an SMTP account in `.env`, see `.env.example`. Gmail works with an app
@@ -206,18 +208,17 @@ Citizen accounts have their own tables and their own cookie, so a citizen sessio
 open a staff page. They use the same hashing, breach check, throttling and origin checks as
 staff, with the password rules people know from other sites: at least 8 characters, with an
 upper case letter, a lower case letter and a special character. A sign up waits in its own
-table until the link from the email is opened, so no account exists for an address nobody
-confirmed. The link lasts 24 hours and works once. The page behind it confirms from the
-browser, so a mail scanner that only downloads links confirms nothing. The email asks anyone
-who didn't sign up not to open the link, since opening it confirms the account with the
-password of whoever signed up. The sign up form answers the same way whether or not the address already has an account,
+table until the link from the email is confirmed, so no account exists for an address nobody
+confirmed. The link lasts 24 hours and works once. The page behind it asks for the password
+chosen at sign up, so neither a mail scanner nor a person who didn't sign up can turn a
+stranger's sign up into an account by opening the link. The sign up form answers the same way whether or not the address already has an account,
 and everything that depends on it runs after the answer is sent, so neither the reply nor its
 timing tells. The owner of an address that already has an account gets an email saying so. The
 form always asks for the ALTCHA and takes at most 5 sign ups an hour for one address and 20 from
 one network address, so it can't be used to flood an inbox. Links in emails are built from
 `APP_URL`, never from the Host header of the request. Citizen emails are encrypted like the rest
 of citizen data, and the database looks them up by a keyed hash of the address. Citizen sessions
-end after a week without activity or 30 days in total, and neither they nor the audit log keep
+end after an hour without activity or 30 days in total, and neither they nor the audit log keep
 the citizen's network address or browser.
 
 A password reset works the same way. The form always asks for the ALTCHA, answers the same
@@ -227,9 +228,10 @@ and takes at most 3 requests an hour for one address. The database keeps only a 
 every session of the account in one transaction. The page with the token in its address sends no
 Referer header, and guessing tokens is throttled like the other links.
 
-The browser shrinks each photo to at most 2048 px before sending it, so its GPS position and
+The browser shrinks each photo to at most 1600 px before sending it, so its GPS position and
 the rest of its EXIF data never leave the phone. The server still cleans whatever arrives. The
-public report form refuses uploads over 10 MB before reading them. To protect against spam without
+public report form refuses uploads over 10 MB before reading them, and pictures over 65
+megapixels before opening them. To protect against spam without
 blocking a whole school, office or mobile NAT sharing one network address, submissions follow a
 hybrid limit: up to 300 reports an hour per IP overall, 20 reports an hour per signed-in citizen
 account (independent of other users on the same Wi-Fi), and for anonymous visitors 10 free reports
@@ -238,7 +240,8 @@ an hour per IP after which each submission asks for an ALTCHA proof of work.
 The public map at `/map` shows every report that wasn't rejected, with its category, status
 and date, at the point rounded to about 100 m. Photos and descriptions stay with the city hall,
 unless `PUBLIC_DETAILS=true`, which the beta has on for now: then anyone sees them on the map
-and in the duplicate check, faces and plates included, since nothing blurs or reviews them yet.
+and in the duplicate check. Faces and plates are blurred automatically, but the detection can
+miss one and nobody reviews a photo before it goes out. The `/privacy` page follows this setting.
 
 ## Row-level security
 

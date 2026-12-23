@@ -3,7 +3,7 @@ import { sameOrigin } from "@/server/security/csrf";
 import { clientInfo } from "@/server/http/request";
 import { fail, json, tooMany } from "@/server/http/responses";
 import { requireStaffApi } from "@/features/staff/dal";
-import { clearLimit, peek, recordFailure, rules } from "@/server/security/rate-limit";
+import { clearLimit, release, reserve, rules } from "@/server/security/rate-limit";
 import { hashPassword, normalizePassword, validateNewPassword, verifyPassword } from "@/server/security/password";
 import { changePassword, findStaffById } from "@/features/staff/accounts";
 import { replaceAllSessions } from "@/features/staff/session";
@@ -29,15 +29,15 @@ async function handlePost(req: Request) {
   const client = clientInfo(req);
   const limitKey = `password:${auth.user.id}`;
 
-  const limit = await peek(rules.password, limitKey);
+  const limit = await reserve(rules.password, limitKey);
   if (limit.blocked) return tooMany(limit.retryAfter);
 
   const user = await findStaffById(auth.user.id);
   if (!user || !(await verifyPassword(user.password_hash, current))) {
-    await recordFailure(rules.password, limitKey);
     await audit({ actorId: auth.user.id, action: "auth.password.changed", status: "failure", client });
     return fail(400, "Parola actuală e greșită.");
   }
+  await release(rules.password, limitKey);
   if (normalizePassword(current) === normalizePassword(password)) {
     return fail(400, "Parola nouă trebuie să fie diferită de cea actuală.");
   }

@@ -45,7 +45,7 @@ export function signupMail(email: string, link: string): Mail {
       "Bună ziua,",
       "",
       `Cineva, probabil tu, a creat un cont Aici cu adresa ${email}.`,
-      "Ca să îl confirmi, deschide linkul de mai jos:",
+      "Ca să îl confirmi, deschide linkul de mai jos și scrie parola aleasă la înregistrare:",
       "",
       link,
       "",

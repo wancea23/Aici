@@ -37,6 +37,8 @@ someone reading the database or a backup, and a curious insider.
 | A06 Insecure Design, A08 Software or Data Integrity Failures | [a06-a08-design-and-integrity.md](a06-a08-design-and-integrity.md) | Rodion Bulimar |
 | A09 Security Logging and Alerting Failures, A10 Mishandling of Exceptional Conditions | [a09-a10-logging-and-errors.md](a09-a10-logging-and-errors.md) | Sergiu Catanoi |
 
+A later check of the whole app, with what it found and fixed: [audit-2026-12-22.md](audit-2026-12-22.md).
+
 ## Security requirements
 
 The full text of each requirement, with how we check it, is in the part it belongs to.

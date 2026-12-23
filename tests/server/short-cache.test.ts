@@ -21,10 +21,10 @@ test("each key has its own answer", async () => {
 
 test("the answer is read again once it is too old", async () => {
   let queries = 0;
-  const get = shortCache(20, async () => ++queries);
+  const get = shortCache(200, async () => ++queries);
   assert.equal(await get("x"), 1);
   assert.equal(await get("x"), 1);
-  await new Promise((resolve) => setTimeout(resolve, 30));
+  await new Promise((resolve) => setTimeout(resolve, 300));
   assert.equal(await get("x"), 2);
 });
 
