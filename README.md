@@ -69,6 +69,20 @@ The tables already exist on the shared `production` branch. If you point at your
 empty database, create them once by running the SQL in `db/init.sql`. When a new version
 changes the database, run `npm run db:migrate` once. Running it again does no harm.
 
+## Install it as an app
+
+Aici is a PWA: on Android, open the site in Chrome and choose "Add to Home screen" from the menu;
+on iPhone, use Share, then "Add to Home Screen" in Safari. It then opens from its own icon,
+without the address bar, and a long press on the icon on Android goes straight to the map.
+
+- `src/app/manifest.ts` the name, colors, icons and shortcuts of the installed app
+- `public/sw.js` the service worker. Without internet it shows `public/offline.html` instead of the
+  browser's error. It saves only that page and its stylesheet: pages, photos and API answers hold
+  personal data and never stay on the phone. When you change an offline file, raise the number in
+  `CACHE`
+- `src/ui/RegisterServiceWorker.tsx` starts it, in production only. To try it locally use
+  `npm run build` and `npm start`
+
 ## Citizen accounts
 
 Citizens can still report without an account. Whoever wants one signs up at `/sign-up`
