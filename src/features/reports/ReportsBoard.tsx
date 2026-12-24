@@ -1,8 +1,9 @@
 "use client";
 
 import dynamic from "next/dynamic";
+import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AlarmClock, Inbox } from "lucide";
+import { AlarmClock, ChevronLeft, ChevronRight, Inbox } from "lucide";
 import Icon from "@/ui/Icon";
 import ReportDetails, { DeadlinePill } from "@/features/reports/ReportDetails";
 import type { Report } from "@/features/reports/queries";
@@ -17,7 +18,15 @@ import {
   type Status,
 } from "@/features/reports/validation";
 import { formatDate, howMany, timeAgo } from "@/ui/format";
-import { answerDeadline } from "@/features/reports/deadline";
+import {
+  boardHref,
+  countFor,
+  PAGE_SIZE,
+  pagesFor,
+  type BoardFilter,
+  type BoardTotals,
+  type BoardView,
+} from "@/features/reports/board";
 
 // The map needs the browser, so it only renders on the client.
 const ReportsMap = dynamic(() => import("@/features/map/ReportsMap"), {
@@ -25,7 +34,10 @@ const ReportsMap = dynamic(() => import("@/features/map/ReportsMap"), {
   loading: () => <div className="h-full w-full animate-pulse bg-surface-container" />,
 });
 
-export default function ReportsBoard({ reports }: { reports: Report[] }) {
+type Props = { reports: Report[]; totals: BoardTotals; view: BoardView };
+
+// reports is the open page, totals counts every report there is.
+export default function ReportsBoard({ reports, totals, view }: Props) {
   const [selection, setSelection] = useState<Selection>(null);
   const mapBox = useRef<HTMLDivElement>(null);
 
@@ -50,30 +62,25 @@ export default function ReportsBoard({ reports }: { reports: Report[] }) {
       ?.scrollIntoView({ behavior: "smooth", block: "nearest" });
   }, [selection]);
 
-  const counts: Record<string, number> = {};
-  for (const r of reports) counts[r.status] = (counts[r.status] ?? 0) + 1;
-  const overdue = reports.filter((r) => (answerDeadline(r.created_at, r.status)?.daysLeft ?? 0) < 0).length;
-
   return (
     <>
-      <div className="mb-4 flex flex-wrap items-center gap-2">
+      <nav aria-label="Filtrează sesizările" className="mb-4 flex flex-wrap items-center gap-2">
+        <FilterPill filter={null} view={view} count={countFor(null, totals)}>
+          Toate
+        </FilterPill>
         {statuses.map((s) => (
-          <span
-            key={s}
-            className="inline-flex h-8 items-center gap-2 rounded-full border border-outline-variant/60 bg-surface-container-lowest px-3 font-label-lg text-label-lg text-on-surface"
-          >
+          <FilterPill key={s} filter={s} view={view} count={totals[s]}>
             <span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: statusColors[s] }} />
             {statusLabels[s]}
-            <span className="font-mono text-on-surface-variant">{counts[s] ?? 0}</span>
-          </span>
+          </FilterPill>
         ))}
-        {overdue > 0 && (
-          <span className="inline-flex h-8 items-center gap-2 rounded-full bg-error px-3 font-label-lg text-label-lg text-on-error">
-            <Icon node={AlarmClock} className="h-4 w-4" />
-            Termen depășit: {overdue}
-          </span>
+        {(totals.overdue > 0 || view.filter === "overdue") && (
+          <FilterPill filter="overdue" view={view} count={totals.overdue}>
+            <Icon node={AlarmClock} className="h-4 w-4 text-error" />
+            Termen depășit
+          </FilterPill>
         )}
-      </div>
+      </nav>
 
       <div className="grid gap-6 lg:h-[calc(100vh-10.5rem)] lg:min-h-[28rem] lg:grid-cols-5">
         <div
@@ -86,10 +93,13 @@ export default function ReportsBoard({ reports }: { reports: Report[] }) {
         {reports.length === 0 ? (
           <div className="flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-outline-variant py-12 text-center text-outline lg:col-span-2">
             <Icon node={Inbox} className="h-8 w-8" />
-            <p className="font-body-sm text-body-sm text-on-surface-variant">Nicio sesizare încă.</p>
+            <p className="font-body-sm text-body-sm text-on-surface-variant">
+              {view.filter ? "Nicio sesizare aici." : "Nicio sesizare încă."}
+            </p>
           </div>
         ) : (
-          <ul className="space-y-3 lg:col-span-2 lg:overflow-y-auto lg:p-1">
+          // the key starts every page from the top of the list
+          <ul key={boardHref(view)} className="space-y-3 lg:col-span-2 lg:overflow-y-auto lg:p-1">
             {reports.map((r) => (
               <li key={r.id} id={`r-${r.id}`}>
                 <button
@@ -145,10 +155,75 @@ export default function ReportsBoard({ reports }: { reports: Report[] }) {
                 {selection?.id === r.id && <ReportDetails report={r} />}
               </li>
             ))}
+            <Pager view={view} count={countFor(view.filter, totals)} />
           </ul>
         )}
       </div>
     </>
+  );
+}
+
+// Shows only some of the reports, with how many there are in all. No prefetch, every one of these
+// would otherwise ask the server for a page nobody opened yet.
+function FilterPill({ filter, view, count, children }: { filter: BoardFilter | null; view: BoardView; count: number; children: React.ReactNode }) {
+  const active = view.filter === filter;
+  return (
+    <Link
+      href={boardHref({ filter, page: 1 })}
+      prefetch={false}
+      aria-current={active ? "true" : undefined}
+      className={`inline-flex h-8 items-center gap-2 rounded-full border bg-surface-container-lowest px-3 font-label-lg text-label-lg text-on-surface transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 ${
+        active ? "border-primary ring-1 ring-primary" : "border-outline-variant/60 hover:border-outline"
+      }`}
+    >
+      {children}
+      <span className="font-mono text-on-surface-variant">{count}</span>
+    </Link>
+  );
+}
+
+// The last row of the list, only when the reports don't fit on one page.
+function Pager({ view, count }: { view: BoardView; count: number }) {
+  const pages = pagesFor(count);
+  if (pages === 1) return null;
+  const first = (view.page - 1) * PAGE_SIZE + 1;
+  return (
+    <li>
+      <nav aria-label="Paginile listei" className="flex items-center justify-between gap-3">
+        <PageLink view={view} page={view.page - 1} pages={pages}>
+          <Icon node={ChevronLeft} className="h-4 w-4" />
+          Mai noi
+        </PageLink>
+        <span className="text-center font-body-sm text-body-sm text-on-surface-variant">
+          {first}–{Math.min(first + PAGE_SIZE - 1, count)} din {count}
+        </span>
+        <PageLink view={view} page={view.page + 1} pages={pages}>
+          Mai vechi
+          <Icon node={ChevronRight} className="h-4 w-4" />
+        </PageLink>
+      </nav>
+    </li>
+  );
+}
+
+// Nothing to press at either end, but the space stays, so the text in the middle doesn't move.
+function PageLink({ view, page, pages, children }: { view: BoardView; page: number; pages: number; children: React.ReactNode }) {
+  const look = "inline-flex h-9 items-center gap-1 rounded-full border border-outline-variant/60 px-3 font-label-lg text-label-lg";
+  if (page < 1 || page > pages) {
+    return (
+      <span aria-hidden="true" className={`${look} invisible`}>
+        {children}
+      </span>
+    );
+  }
+  return (
+    <Link
+      href={boardHref({ ...view, page })}
+      prefetch={false}
+      className={`${look} bg-surface-container-lowest text-primary transition-colors hover:border-outline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40`}
+    >
+      {children}
+    </Link>
   );
 }
 

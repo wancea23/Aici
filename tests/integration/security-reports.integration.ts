@@ -38,6 +38,27 @@ test("a status change: a reason for a rejection, an encrypted message, a line in
   assert.ok(!log.details.includes("Popescu"), "the log says there was a message, never what it said");
 });
 
+test("the panel opens any page and filter from its address, and a page past the end is the last one", async () => {
+  const operator = await newStaff("operator");
+  const { cookie } = await newStaffSession(operator.id);
+  const text = `panou-${operator.id}`;
+  await newReport(null, "respins", text);
+
+  for (const path of ["/dashboard", "/dashboard?status=respins", "/dashboard?status=altceva&page=-1"]) {
+    const res = await call(path, { cookie });
+    assert.equal(res.status, 200, path);
+    assert.ok(res.text.includes(text), `${path} starts with the newest report`);
+  }
+  assert.ok(!(await call("/dashboard?status=rezolvat", { cookie })).text.includes(text));
+
+  const past = await call("/dashboard?status=respins&page=999999", { cookie });
+  assert.equal(past.status, 307);
+  assert.match(past.location, /\/dashboard\?status=respins(&page=\d{1,4})?$/);
+
+  const list = JSON.parse((await call("/api/reports?status=respins", { cookie })).text) as { status: string }[];
+  assert.ok(list.length > 0 && list.every((r) => r.status === "respins"));
+});
+
 // The running server has PUBLIC_DETAILS on, so this starts the same build a second time with it off.
 async function withDetailsOff(run: (base: string) => Promise<void>) {
   const port = await new Promise<number>((resolve) => {
