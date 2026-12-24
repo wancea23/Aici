@@ -2,7 +2,10 @@ import type postgres from "postgres";
 import { withAccess } from "@/server/db/access";
 import { decryptText } from "@/server/security/crypto";
 import { staffEmails } from "@/features/staff/accounts";
+import { PAGE_SIZE, type BoardTotals, type BoardView } from "@/features/reports/board";
+import { ANSWER_DAYS } from "@/features/reports/deadline";
 import { parseStoredLocation } from "@/features/reports/location";
+import { closedStatuses, type Status } from "@/features/reports/validation";
 import { shortCache } from "@/server/short-cache";
 
 export type ReportEvent = {
@@ -141,9 +144,37 @@ function readText(value: string, context: string) {
   }
 }
 
-// One entry per group, its first report, with the ids of the ones grouped under it. Staff
-// only — the caller must have already checked that with requireStaffApi/requireStaffPage.
-export async function listReports(limit = 100): Promise<Report[]> {
+// The rule of answerDeadline() for the database: still open, and more than 30 calendar days in
+// Chisinau since the report. The integration test checks that the two agree.
+function isOverdue(sql: postgres.Sql) {
+  return sql`(
+    r.status not in ${sql([...closedStatuses])}
+    and (now() at time zone 'Europe/Chisinau')::date
+      - (r.created_at at time zone 'Europe/Chisinau')::date > ${ANSWER_DAYS}
+  )`;
+}
+
+// All the groups, counted by the database, so the panel's numbers don't depend on the open page.
+// Staff only, like listReports.
+export async function countReports(): Promise<BoardTotals> {
+  const rows = await withAccess({ staff: true }, (sql) => sql<{ status: Status; total: number; overdue: number }[]>`
+    select r.status, count(*)::int as total, (count(*) filter (where ${isOverdue(sql)}))::int as overdue
+    from reports r
+    where r.duplicate_of is null
+    group by r.status
+  `);
+  const totals: BoardTotals = { nou: 0, in_lucru: 0, rezolvat: 0, respins: 0, overdue: 0 };
+  for (const row of rows) {
+    totals[row.status] = row.total;
+    totals.overdue += row.overdue;
+  }
+  return totals;
+}
+
+// One page of the panel, newest first. One entry per group, its first report, with the ids of the
+// ones grouped under it. Staff only — the caller must have already checked that with
+// requireStaffApi/requireStaffPage.
+export async function listReports({ filter, page }: BoardView = { filter: null, page: 1 }): Promise<Report[]> {
   const rows = await withAccess({ staff: true }, (sql) => sql`
     select r.id, r.category, r.description, r.location, r.status,
            ST_Y(r.geom) as lat, ST_X(r.geom) as lng, r.created_at,
@@ -155,8 +186,10 @@ export async function listReports(limit = 100): Promise<Report[]> {
     from reports r
     left join report_photos p on p.report_id = r.id
     where r.duplicate_of is null
-    order by r.created_at desc
-    limit ${limit}
+      ${filter === "overdue" ? sql`and ${isOverdue(sql)}` : filter ? sql`and r.status = ${filter}` : sql``}
+    -- the id decides between reports from the same moment, so none is on two pages or on none
+    order by r.created_at desc, r.id desc
+    limit ${PAGE_SIZE} offset ${(page - 1) * PAGE_SIZE}
   `);
 
   const authorIds = new Set<string>();

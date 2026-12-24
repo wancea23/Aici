@@ -5,6 +5,7 @@ import { outsideArea, reportInput } from "@/features/reports/validation";
 import { cleanPhoto, looksLikeImage } from "@/features/photos/image";
 import { photoFingerprint } from "@/features/photos/fingerprint";
 import { MAX_REQUEST_BYTES, MAX_UPLOAD_BYTES } from "@/features/photos/upload-limits";
+import { readBoardView } from "@/features/reports/board";
 import { listReports } from "@/features/reports/queries";
 import { encryptBytes, encryptText } from "@/server/security/crypto";
 import { currentCitizen } from "@/features/citizens/session";
@@ -131,11 +132,13 @@ async function handlePost(req: NextRequest) {
   return NextResponse.json({ id }, { status: 201 });
 }
 
-// Submitting stays open to citizens, reading the list is for staff.
-async function handleGet() {
+// Submitting stays open to citizens, reading the list is for staff. One page at a time, with the
+// same ?status and ?page as the panel.
+async function handleGet(req: NextRequest) {
   const auth = await requireStaffApi();
   if (!auth.ok) return auth.response;
-  return NextResponse.json(await listReports(), { headers: { "Cache-Control": "no-store" } });
+  const view = readBoardView(Object.fromEntries(req.nextUrl.searchParams));
+  return NextResponse.json(await listReports(view), { headers: { "Cache-Control": "no-store" } });
 }
 
 export const POST = safeRoute(handlePost);

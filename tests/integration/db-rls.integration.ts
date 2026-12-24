@@ -389,7 +389,7 @@ test("A01: listReports decrypts exact coordinates for staff while listPublicRepo
   `;
 
   try {
-    const staffReports = await listReports(100);
+    const staffReports = await listReports();
     const staffExact = staffReports.find((r) => r.id === openReportA);
     assert.ok(staffExact, "staff listReports should include seeded open report");
     assert.equal(staffExact.lat, 47.0245);
@@ -410,5 +410,78 @@ test("A01: listReports decrypts exact coordinates for staff while listPublicRepo
     assert.equal("exactLocation" in pub, false);
   } finally {
     await sql`delete from reports where id = ${legacyId}`;
+  }
+});
+
+test("the panel reaches every report page by page, and its totals count all of them", async () => {
+  const { default: sql } = await load.owner();
+  const { countReports, listReports } = await load.queries();
+  const { answerDeadline } = await import("../../src/features/reports/deadline");
+  const { countFor, PAGE_SIZE, pagesFor } = await import("../../src/features/reports/board");
+
+  const insert = async (status: string, createdAt: Date, duplicateOf: string | null = null) => {
+    const id = randomUUID();
+    await sql`
+      insert into reports (id, category, description, location, status, geom, created_at, duplicate_of)
+      values (${id}, 'groapa', '', '', ${status}, ST_SetSRID(ST_MakePoint(28.841, 47.031), 4326), ${createdAt}, ${duplicateOf})
+    `;
+    return id;
+  };
+  const hoursAgo = (hours: number) => new Date(Date.now() - hours * 60 * 60 * 1000);
+  const before = await countReports();
+
+  // More than two pages from the very same moment, where only the id can keep the order steady.
+  const sameMoment = hoursAgo(24 * 10);
+  const many = await Promise.all(Array.from({ length: PAGE_SIZE * 2 + 5 }, () => insert("nou", sameMoment)));
+  // Every hour around the moment the 30 days run out, which is midnight in Chisinau, not in UTC.
+  const edge = await Promise.all(
+    Array.from({ length: 72 }, async (_, i) => {
+      const at = hoursAgo(24 * 29 + i);
+      return { id: await insert("in_lucru", at), late: (answerDeadline(at.toISOString(), "in_lucru")?.daysLeft ?? 0) < 0 };
+    })
+  );
+  const closed = await insert("rezolvat", hoursAgo(24 * 60));
+  // Grouped under another one, so it is not an entry of its own.
+  const grouped = await insert("nou", sameMoment, many[0]);
+  const inserted = [...many, ...edge.map((r) => r.id), closed, grouped];
+
+  try {
+    const late = edge.filter((r) => r.late).length;
+    assert.ok(late > 0 && late < edge.length, "the test needs reports on both sides of the deadline");
+
+    const totals = await countReports();
+    assert.equal(totals.nou - before.nou, many.length);
+    assert.equal(totals.in_lucru - before.in_lucru, edge.length);
+    assert.equal(totals.rezolvat - before.rezolvat, 1);
+    assert.equal(totals.respins, before.respins);
+    assert.equal(totals.overdue - before.overdue, late);
+
+    const readAll = async (filter: "nou" | "overdue" | null) => {
+      const ids: string[] = [];
+      const pages = pagesFor(countFor(filter, totals));
+      for (let page = 1; page <= pages; page++) {
+        const reports = await listReports({ filter, page });
+        assert.ok(page === pages || reports.length === PAGE_SIZE, "only the last page may be shorter");
+        ids.push(...reports.map((r) => r.id));
+      }
+      assert.deepEqual(await listReports({ filter, page: pages + 1 }), [], "nothing is left after the last page");
+      assert.equal(new Set(ids).size, ids.length, "no report is on two pages");
+      assert.equal(ids.length, countFor(filter, totals));
+      return new Set(ids);
+    };
+
+    const all = await readAll(null);
+    for (const id of [...many, ...edge.map((r) => r.id), closed]) assert.ok(all.has(id));
+    assert.ok(!all.has(grouped));
+
+    const fresh = await readAll("nou");
+    assert.ok(many.every((id) => fresh.has(id)) && !fresh.has(edge[0].id) && !fresh.has(closed));
+
+    // The database and answerDeadline() must agree on every single report.
+    const overdue = await readAll("overdue");
+    for (const r of edge) assert.equal(overdue.has(r.id), r.late);
+    assert.ok(!overdue.has(closed), "a closed report has no deadline");
+  } finally {
+    await sql`delete from reports where id = any(${inserted}::uuid[])`;
   }
 });
