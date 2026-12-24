@@ -106,6 +106,6 @@ test("a new version deletes the older copy", async () => {
 });
 
 test("the offline page carries nothing the Content-Security-Policy would refuse", () => {
-  const html = readFileSync("public/offline.html", "utf8").replace(/<!--.*?-->/gs, "");
+  const html = readFileSync("public/offline.html", "utf8");
   assert.doesNotMatch(html, /<script|<style|\son\w+=|https?:/i);
 });
