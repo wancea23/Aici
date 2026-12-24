@@ -1,10 +1,11 @@
 "use client";
 
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import * as maplibregl from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
 import { createElement } from "lucide";
-import { chisinau, mapStyle, pinShape, romanianLabels } from "@/features/map/setup";
+import MapUnavailable from "@/features/map/MapUnavailable";
+import { chisinau, createMap, mapStyle, pinShape, romanianLabels } from "@/features/map/setup";
 import { categoryIcons, serviceArea, type Category } from "@/features/reports/validation";
 
 export type Coords = { lat: number; lng: number };
@@ -15,6 +16,8 @@ type Props = {
   // bumped by the form when the map should fly to the value, like after a GPS fix
   focus: number;
   onPick: (coords: Coords) => void;
+  // the browser cannot draw the map, so there is no pin to move
+  onUnavailable: () => void;
 };
 
 const svgNS = "http://www.w3.org/2000/svg";
@@ -22,20 +25,23 @@ const brand = "#0d9488";
 
 // The report's pin on a small map. Dragging it or tapping the map moves it, since the photo
 // may come from the gallery and show a place other than where the phone is now.
-export default function LocationPicker({ value, category, focus, onPick }: Props) {
+export default function LocationPicker({ value, category, focus, onPick, onUnavailable }: Props) {
   const box = useRef<HTMLDivElement>(null);
   const map = useRef<maplibregl.Map | null>(null);
   const marker = useRef<maplibregl.Marker | null>(null);
   const start = useRef(value);
   const pick = useRef(onPick);
+  const fail = useRef(onUnavailable);
+  const [failed, setFailed] = useState(false);
 
   useEffect(() => {
     pick.current = onPick;
+    fail.current = onUnavailable;
   });
 
   useEffect(() => {
     const at = start.current;
-    const m = new maplibregl.Map({
+    const m = createMap({
       container: box.current!,
       style: mapStyle,
       center: at ? [at.lng, at.lat] : chisinau,
@@ -48,6 +54,11 @@ export default function LocationPicker({ value, category, focus, onPick }: Props
       pitchWithRotate: false,
       attributionControl: { compact: true },
     });
+    if (!m) {
+      setFailed(true);
+      fail.current();
+      return;
+    }
     m.touchZoomRotate.disableRotation();
     m.keyboard.disableRotation();
     m.addControl(new maplibregl.NavigationControl({ showCompass: false }), "top-left");
@@ -101,6 +112,7 @@ export default function LocationPicker({ value, category, focus, onPick }: Props
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focus]);
 
+  if (failed) return <MapUnavailable />;
   return <div ref={box} className="h-full w-full" />;
 }
 

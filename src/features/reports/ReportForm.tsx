@@ -51,6 +51,8 @@ export default function ReportForm() {
   const [pickedByHand, setPickedByHand] = useState(false);
   const byHand = useRef(false);
   const [focus, setFocus] = useState(0);
+  // no map in this browser, the phone's position is the only place we can send
+  const [noMap, setNoMap] = useState(false);
   const [geoError, setGeoError] = useState<string | null>(null);
   const [locating, setLocating] = useState(false);
   const asking = useRef(0);
@@ -178,7 +180,11 @@ export default function ReportForm() {
     const at = coords ?? (await locate());
     if (!at) {
       setBusy(false);
-      return setError("Fără locație nu putem trimite sesizarea. Atinge harta unde e problema.");
+      return setError(
+        noMap
+          ? "Fără locație nu putem trimite sesizarea. Permite accesul la locație și apasă din nou."
+          : "Fără locație nu putem trimite sesizarea. Atinge harta unde e problema."
+      );
     }
 
     try {
@@ -349,18 +355,24 @@ export default function ReportForm() {
         {photo ? (
           <div className="mt-3">
             <div className="isolate h-56 overflow-hidden rounded-xl border border-outline-variant">
-              <LocationPicker value={coords} category={category} focus={focus} onPick={pickOnMap} />
+              <LocationPicker value={coords} category={category} focus={focus} onPick={pickOnMap} onUnavailable={() => setNoMap(true)} />
             </div>
             <p className={`mt-2 font-body-sm text-body-sm ${geoError && !coords ? "text-error" : "text-on-surface-variant"}`}>
               {pickedByHand
                 ? "Ai pus pinul pe hartă. Trage-l sau atinge harta ca să-l muți."
                 : coords
-                  ? "Pinul e unde ești acum. Dacă poza e făcută în alt loc, mută-l acolo."
+                  ? noMap
+                    ? "Trimitem locul unde ești acum. Fără hartă nu îl poți muta, așa că trimite de la fața locului."
+                    : "Pinul e unde ești acum. Dacă poza e făcută în alt loc, mută-l acolo."
                   : locating
                     ? "Se caută locația..."
                     : geoError
-                      ? `${geoError} Sau atinge harta unde e problema.`
-                      : "Atinge harta unde e problema."}
+                      ? noMap
+                        ? geoError
+                        : `${geoError} Sau atinge harta unde e problema.`
+                      : noMap
+                        ? "Avem nevoie de locația ta ca să trimitem sesizarea."
+                        : "Atinge harta unde e problema."}
             </p>
             {pickedByHand && (
               <button
