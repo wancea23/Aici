@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import * as maplibregl from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
 import { createElement, Layers } from "lucide";
@@ -13,7 +13,8 @@ import {
   type Status,
 } from "@/features/reports/validation";
 import { howMany } from "@/ui/format";
-import { chisinau, mapStyle, pinShape, romanianLabels } from "@/features/map/setup";
+import MapUnavailable from "@/features/map/MapUnavailable";
+import { chisinau, createMap, mapStyle, pinShape, romanianLabels } from "@/features/map/setup";
 import { bubbleSize, clusterPoints } from "@/features/map/cluster";
 import {
   formatBadgeCount,
@@ -82,9 +83,10 @@ export default function ReportsMap({ reports, selection, onPick, photos = true, 
   const selectionId = useRef<string | null>(null);
   // redraws pins and bubbles for the current zoom, set by the effect that makes the pins
   const layout = useRef<(() => void) | null>(null);
+  const [failed, setFailed] = useState(false);
 
   useEffect(() => {
-    const m = new maplibregl.Map({
+    const m = createMap({
       container: box.current!,
       style: mapStyle,
       center: chisinau,
@@ -93,6 +95,10 @@ export default function ReportsMap({ reports, selection, onPick, photos = true, 
       pitchWithRotate: false,
       attributionControl: { compact: true },
     });
+    if (!m) {
+      setFailed(true);
+      return;
+    }
     m.touchZoomRotate.disableRotation();
     m.keyboard.disableRotation();
     const corner = publicTools.current ? "bottom-right" : "top-left";
@@ -340,6 +346,7 @@ export default function ReportsMap({ reports, selection, onPick, photos = true, 
     };
   }, [selection]);
 
+  if (failed) return <MapUnavailable />;
   return <div ref={box} className="h-full w-full" />;
 }
 
