@@ -1,6 +1,7 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import { headers } from "next/headers";
 import { JetBrains_Mono, Plus_Jakarta_Sans } from "next/font/google";
+import RegisterServiceWorker from "@/ui/RegisterServiceWorker";
 import ThemeToggle from "@/ui/ThemeToggle";
 import "./globals.css";
 
@@ -23,7 +24,12 @@ const mono = JetBrains_Mono({
 export const metadata: Metadata = {
   title: "Aici",
   description: "See it. Report it. Fix it.",
+  // iOS reads these instead of the manifest (src/app/manifest.ts)
+  appleWebApp: { capable: true, title: "Aici", statusBarStyle: "default" },
 };
+
+// The color of the phone's status bar. The logo's green, because it fits both themes.
+export const viewport: Viewport = { themeColor: "#0f766e" };
 
 // Sets the dark/light class on <html> before first paint, from whatever ThemeToggle last
 // saved — without this, the page would flash light and then snap to dark a moment later.
@@ -60,6 +66,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
       <body className="min-h-screen bg-slate-50 font-sans text-slate-900 antialiased">
         <ThemeToggle />
         {children}
+        <RegisterServiceWorker />
       </body>
     </html>
   );

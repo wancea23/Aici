@@ -1,0 +1,88 @@
+/* Only for offline.html. Same colors as globals.css, which can't be loaded without internet. The
+   page can't read the theme saved in the app without a script, so it follows the phone's. */
+:root {
+  color-scheme: light dark;
+  --surface: #faf8ff;
+  --card: #ffffff;
+  --border: #bcc9c6;
+  --text: #131b2e;
+  --muted: #3d4947;
+  --primary: #00685f;
+  --on-primary: #ffffff;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --surface: #0e141f;
+    --card: #19212e;
+    --border: #3e4d57;
+    --text: #e6edf7;
+    --muted: #b0c0d0;
+    --primary: #6bd8cb;
+    --on-primary: #0e1a2b;
+  }
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+}
+
+body {
+  display: flex;
+  min-height: 100vh;
+  align-items: center;
+  justify-content: center;
+  padding: 1.25rem;
+  background: var(--surface);
+  color: var(--text);
+  font-family: system-ui, sans-serif;
+}
+
+main {
+  width: 100%;
+  max-width: 28rem;
+  padding: 1.5rem;
+  border: 1px solid var(--border);
+  border-radius: 0.75rem;
+  background: var(--card);
+  text-align: center;
+}
+
+svg {
+  width: 3.5rem;
+  height: 3.5rem;
+  color: var(--primary);
+}
+
+h1 {
+  margin-top: 1rem;
+  font-size: 1.25rem;
+  line-height: 1.75rem;
+}
+
+p {
+  margin-top: 0.5rem;
+  color: var(--muted);
+  font-size: 0.875rem;
+  line-height: 1.25rem;
+}
+
+a {
+  display: inline-flex;
+  height: 2.75rem;
+  align-items: center;
+  margin-top: 1.5rem;
+  padding: 0 1.25rem;
+  border-radius: 9999px;
+  background: var(--primary);
+  color: var(--on-primary);
+  font-size: 0.875rem;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+a:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
