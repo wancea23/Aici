@@ -126,7 +126,8 @@ and write a message for the citizen. Every status change and every message becom
 
 The deadline is 30 calendar days from the day of the report, the general term for petitions in
 the Administrative Code (art. 60). The panel shows the days left on every open report and counts
-the overdue ones. A report on Aici doesn't carry everything a formal petition needs, so the
+the overdue ones. It lists 50 groups a page, newest first; the numbers on top count all of them, and
+pressing one shows only those. A report on Aici doesn't carry everything a formal petition needs, so the
 count follows the legal term as a service target.
 
 Citizens who reported from their account see each report's history on `/profile` and get an
