@@ -64,6 +64,32 @@ test("public pages return 200 with hardened security headers and a fresh CSP non
   assert.ok(n1 && n2 && n1 !== n2, "every response must receive a fresh CSP nonce");
 });
 
+test("the installable app's files are public, linked and checked for updates every time", async () => {
+  const types = {
+    "/manifest.webmanifest": "application/manifest+json",
+    "/sw.js": "javascript",
+    "/offline.html": "text/html",
+    "/offline.css": "text/css",
+    "/icons/icon-192.png": "image/png",
+    "/icons/icon-512.png": "image/png",
+    "/icons/icon-maskable-512.png": "image/png",
+  };
+  for (const [pathname, type] of Object.entries(types)) {
+    const res = await fetch(`${BASE_URL}${pathname}`, { redirect: "manual" });
+    assert.equal(res.status, 200, pathname);
+    assert.ok(res.headers.get("content-type")?.includes(type), `${pathname} is ${res.headers.get("content-type")}`);
+  }
+
+  // A worker the browser may keep for a day would delay every later fix to it.
+  const worker = await fetch(`${BASE_URL}/sw.js`);
+  assert.match(worker.headers.get("cache-control") ?? "", /max-age=0|no-cache/);
+
+  const home = await (await fetch(`${BASE_URL}/`)).text();
+  assert.match(home, /<link rel="manifest" href="\/manifest\.webmanifest"/);
+  assert.match(home, /<link rel="apple-touch-icon"/);
+  assert.match(home, /<meta name="theme-color" content="#0f766e"/);
+});
+
 test("unauthenticated visitors are redirected away from staff and citizen protected routes", async () => {
   for (const staffPath of ["/dashboard", "/reports", "/admin", "/account"]) {
     const res = await fetch(`${BASE_URL}${staffPath}`, { redirect: "manual" });

@@ -29,7 +29,10 @@ test("a made up staff cookie opens no staff page and no staff route", async () =
     const res = await call(path, { cookie });
     assert.equal(res.status, 307, `${path} must send a made up session to the login page`);
     assert.ok(res.location.includes("/login"), path);
-    assert.ok(!res.text.includes("Panou primărie") && res.text.length < 20_000, `${path} must not render`);
+    // A redirect still carries the empty shell around every page, about 20,000 characters. The
+    // smallest of these pages has 27,000 when it is really shown.
+    assert.ok(!res.text.includes("<main") && res.text.length < 24_000, `${path} must not render`);
+    assert.ok((await call(path, { cookie: admin.cookie })).text.includes("<main"), `${path} has a <main> when it is shown`);
   }
 
   assert.equal((await call("/api/reports", { cookie })).status, 401, "the list of reports");
