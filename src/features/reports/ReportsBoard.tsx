@@ -48,7 +48,8 @@ export default function ReportsBoard({ reports, totals, view }: Props) {
     const el = mapBox.current;
     // the top bar is sticky (taller on phones, with the menu), so under it counts as hidden
     const bar = document.querySelector("header")?.getBoundingClientRect().bottom ?? 0;
-    if (el && el.getBoundingClientRect().top < bar) {
+    // no .maplibregl-map means the browser cannot draw it, and then there is nothing to scroll to
+    if (el?.querySelector(".maplibregl-map") && el.getBoundingClientRect().top < bar) {
       el.scrollIntoView({ behavior: "smooth", block: "start" });
     }
   }

@@ -122,6 +122,8 @@ export default function ReportForm() {
   const pickOnMap = useCallback((at: Coords) => {
     byHand.current = true;
     setPickedByHand(true);
+    // a moved pin means the map works, even if it failed for an earlier report
+    setNoMap(false);
     setCoords(at);
     setGeoError(null);
   }, []);
@@ -177,12 +179,14 @@ export default function ReportForm() {
 
     // Still no position: this tap asks again, and the report goes as soon as it comes.
     setBusy(true);
-    const at = coords ?? (await locate());
+    // Without a map nobody sees or moves the place read with the photo, so it is read again now.
+    const at = (noMap ? null : coords) ?? (await locate());
     if (!at) {
       setBusy(false);
+      if (noMap) setCoords(null);
       return setError(
         noMap
-          ? "Fără locație nu putem trimite sesizarea. Permite accesul la locație și apasă din nou."
+          ? "Fără locație nu putem trimite sesizarea. Încearcă din nou."
           : "Fără locație nu putem trimite sesizarea. Atinge harta unde e problema."
       );
     }
@@ -362,7 +366,7 @@ export default function ReportForm() {
                 ? "Ai pus pinul pe hartă. Trage-l sau atinge harta ca să-l muți."
                 : coords
                   ? noMap
-                    ? "Trimitem locul unde ești acum. Fără hartă nu îl poți muta, așa că trimite de la fața locului."
+                    ? "Trimitem locul unde ești când apeși butonul. Fără hartă nu îl poți muta, așa că trimite de la fața locului."
                     : "Pinul e unde ești acum. Dacă poza e făcută în alt loc, mută-l acolo."
                   : locating
                     ? "Se caută locația..."
@@ -391,7 +395,9 @@ export default function ReportForm() {
             )}
           </div>
         ) : (
-          <p className="mt-2 font-body-sm text-body-sm text-outline">După poză alegi locația pe hartă.</p>
+          <p className="mt-2 font-body-sm text-body-sm text-outline">
+            {noMap ? "După poză citim locația telefonului." : "După poză alegi locația pe hartă."}
+          </p>
         )}
       </div>
 
