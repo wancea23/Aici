@@ -29,13 +29,14 @@ type NearbyReport = {
 
 const PERMISSION_DENIED = 1;
 
-// One position request, rejected with the browser's error.
-function position(highAccuracy: boolean) {
+// One position request, rejected with the browser's error. maximumAge is how old, in milliseconds,
+// a place the browser remembers may be.
+function position(enableHighAccuracy: boolean, maximumAge: number) {
   return new Promise<Coords>((resolve, reject) =>
     navigator.geolocation.getCurrentPosition(
       (pos) => resolve({ lat: pos.coords.latitude, lng: pos.coords.longitude }),
       reject,
-      { enableHighAccuracy: highAccuracy, timeout: 10000, maximumAge: highAccuracy ? 0 : 300000 }
+      { enableHighAccuracy, timeout: 10000, maximumAge }
     )
   );
 }
@@ -83,7 +84,8 @@ export default function ReportForm() {
 
   // Resolves with the position, or null after saying why there is none. Some phones, iPhones
   // above all, only show the location prompt right after a tap, so the send button asks again.
-  async function locate(): Promise<Coords | null> {
+  // fresh refuses a remembered place, for when nobody can see on the map that it is an old one.
+  async function locate(fresh = false): Promise<Coords | null> {
     setGeoError(null);
     if (!navigator.geolocation) {
       setGeoError("Locația nu e disponibilă pe acest dispozitiv.");
@@ -94,9 +96,9 @@ export default function ReportForm() {
     try {
       // GPS first. Indoors it can time out, and then the rough position of the phone will do.
       const found = await Promise.race([
-        position(true).catch((err: GeolocationPositionError) => {
+        position(true, 0).catch((err: GeolocationPositionError) => {
           if (err.code === PERMISSION_DENIED) throw err;
-          return position(false);
+          return position(false, fresh ? 0 : 300000);
         }),
         // a prompt that never shows up would otherwise leave the form waiting forever
         new Promise<never>((_, reject) => setTimeout(() => reject(new Error("no answer")), 25000)),
@@ -122,8 +124,6 @@ export default function ReportForm() {
   const pickOnMap = useCallback((at: Coords) => {
     byHand.current = true;
     setPickedByHand(true);
-    // a moved pin means the map works, even if it failed for an earlier report
-    setNoMap(false);
     setCoords(at);
     setGeoError(null);
   }, []);
@@ -180,10 +180,12 @@ export default function ReportForm() {
     // Still no position: this tap asks again, and the report goes as soon as it comes.
     setBusy(true);
     // Without a map nobody sees or moves the place read with the photo, so it is read again now.
-    const at = (noMap ? null : coords) ?? (await locate());
+    // A pin set by hand, before the map stopped working, stays.
+    const readAgain = noMap && !pickedByHand;
+    const at = (readAgain ? null : coords) ?? (await locate(readAgain));
     if (!at) {
       setBusy(false);
-      if (noMap) setCoords(null);
+      if (readAgain) setCoords(null);
       return setError(
         noMap
           ? "Fără locație nu putem trimite sesizarea. Încearcă din nou."
@@ -359,11 +361,13 @@ export default function ReportForm() {
         {photo ? (
           <div className="mt-3">
             <div className="isolate h-56 overflow-hidden rounded-xl border border-outline-variant">
-              <LocationPicker value={coords} category={category} focus={focus} onPick={pickOnMap} onUnavailable={() => setNoMap(true)} />
+              <LocationPicker value={coords} category={category} focus={focus} onPick={pickOnMap} onReady={(works) => setNoMap(!works)} />
             </div>
             <p className={`mt-2 font-body-sm text-body-sm ${geoError && !coords ? "text-error" : "text-on-surface-variant"}`}>
               {pickedByHand
-                ? "Ai pus pinul pe hartă. Trage-l sau atinge harta ca să-l muți."
+                ? noMap
+                  ? "Trimitem locul pe care l-ai ales pe hartă."
+                  : "Ai pus pinul pe hartă. Trage-l sau atinge harta ca să-l muți."
                 : coords
                   ? noMap
                     ? "Trimitem locul unde ești când apeși butonul. Fără hartă nu îl poți muta, așa că trimite de la fața locului."
