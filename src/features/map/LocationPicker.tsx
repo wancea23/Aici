@@ -16,8 +16,8 @@ type Props = {
   // bumped by the form when the map should fly to the value, like after a GPS fix
   focus: number;
   onPick: (coords: Coords) => void;
-  // the browser cannot draw the map, so there is no pin to move
-  onUnavailable: () => void;
+  // says if the browser could draw the map, because without one there is no pin to move
+  onReady: (works: boolean) => void;
 };
 
 const svgNS = "http://www.w3.org/2000/svg";
@@ -25,18 +25,18 @@ const brand = "#0d9488";
 
 // The report's pin on a small map. Dragging it or tapping the map moves it, since the photo
 // may come from the gallery and show a place other than where the phone is now.
-export default function LocationPicker({ value, category, focus, onPick, onUnavailable }: Props) {
+export default function LocationPicker({ value, category, focus, onPick, onReady }: Props) {
   const box = useRef<HTMLDivElement>(null);
   const map = useRef<maplibregl.Map | null>(null);
   const marker = useRef<maplibregl.Marker | null>(null);
   const start = useRef(value);
   const pick = useRef(onPick);
-  const fail = useRef(onUnavailable);
+  const ready = useRef(onReady);
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
     pick.current = onPick;
-    fail.current = onUnavailable;
+    ready.current = onReady;
   });
 
   useEffect(() => {
@@ -54,9 +54,9 @@ export default function LocationPicker({ value, category, focus, onPick, onUnava
       pitchWithRotate: false,
       attributionControl: { compact: true },
     });
+    ready.current(m !== null);
     if (!m) {
       setFailed(true);
-      fail.current();
       return;
     }
     m.touchZoomRotate.disableRotation();

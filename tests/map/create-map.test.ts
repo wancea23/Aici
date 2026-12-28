@@ -16,15 +16,22 @@ test("a map that cannot be made is null, not an error", (t) => {
 
 // A map made any other way would throw in a browser without WebGL2 and take its whole page down.
 test("every map is made through mapOrNull", () => {
-  const files = readdirSync("src", { recursive: true, encoding: "utf8" }).filter((f) => /\.tsx?$/.test(f));
-  const library = files
-    .map((f) => ({ f, code: readFileSync(join("src", f), "utf8") }))
-    .filter(({ code }) => code.includes('from "maplibre-gl"'));
-  for (const { f, code } of library) {
-    assert.ok(code.includes('import * as maplibregl from "maplibre-gl"'), `${f} imports MapLibre like the others`);
-    const made = code.split("new maplibregl.Map(").length - 1;
-    const safe = code.split("mapOrNull(() => new maplibregl.Map(").length - 1;
-    assert.equal(made, safe, `${f} makes a map that can take the page down`);
+  const code = new Map(
+    readdirSync("src", { recursive: true, encoding: "utf8" })
+      .filter((f) => /\.tsx?$/.test(f))
+      .map((f) => [f, readFileSync(join("src", f), "utf8")])
+  );
+  // One way to import MapLibre, so "new maplibregl.Map(" is the only way to make a map. The css and
+  // the folder in node_modules have other names, or no import in front.
+  const anyImport = /(?:from|import|require)\s*\(?\s*["'`]maplibre-gl["'`]/g;
+  const usual = 'import * as maplibregl from "maplibre-gl"';
+  for (const [f, text] of code) {
+    assert.equal([...text.matchAll(anyImport)].length, text.split(usual).length - 1, `${f} imports MapLibre another way`);
   }
-  assert.ok(library.some(({ code }) => code.includes("mapOrNull(() => new maplibregl.Map(")));
+
+  const makers = [...code].filter(([, text]) => /new\s+maplibregl\s*\.\s*Map\b/.test(text));
+  assert.deepEqual(makers.map(([f]) => f), [join("features", "map", "setup.ts")]);
+  const setup = makers[0][1];
+  assert.equal(setup.split("new maplibregl.Map(").length - 1, 1);
+  assert.ok(setup.includes("mapOrNull(() => new maplibregl.Map("), "setup.ts makes the map without mapOrNull");
 });
