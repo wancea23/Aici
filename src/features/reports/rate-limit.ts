@@ -104,5 +104,5 @@ export function reportChallengeMessage(reason: "required" | "invalid"): string {
   if (reason === "invalid") {
     return "Verificarea a expirat sau nu e validă. Bifează din nou și încearcă iar.";
   }
-  return "S-au trimis mai multe sesizări de pe această rețea. Bifează verificarea de mai jos și trimite din nou.";
+  return "S-au trimis mai multe sesizări de pe această rețea. Bifează verificarea de mai sus și trimite din nou.";
 }

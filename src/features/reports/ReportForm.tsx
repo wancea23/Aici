@@ -7,6 +7,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Camera, LocateFixed, Send } from "lucide";
 import AltchaWidget from "@/ui/AltchaWidget";
 import Icon from "@/ui/Icon";
+import { errorText, noConnection } from "@/ui/api";
 import { inputClass, linkClass, primaryButton, secondaryButton } from "@/ui/themed-styles";
 import { categories, categoryLabels, statusLabels, type Category, type Status } from "@/features/reports/validation";
 import { shrinkPhoto } from "@/features/photos/shrink-photo";
@@ -30,6 +31,11 @@ type NearbyReport = {
 
 const PERMISSION_DENIED = 1;
 
+// A phone network can hang without ever failing, so both requests have a limit. The check for
+// similar reports is optional, the report just goes without it.
+const CHECK_MS = 5_000;
+const SEND_MS = 60_000;
+
 // One position request, rejected with the browser's error. maximumAge is how old, in milliseconds,
 // a place the browser remembers may be.
 function position(enableHighAccuracy: boolean, maximumAge: number) {
@@ -49,6 +55,7 @@ export default function ReportForm() {
   // usually ready by the time the person presses send, instead of being made only then.
   const shrunk = useRef<Promise<Blob> | null>(null);
   const [preview, setPreview] = useState<string | null>(null);
+  const [photoError, setPhotoError] = useState<string | null>(null);
   const [coords, setCoords] = useState<Coords | null>(null);
   // set once the person moves the pin, so a late GPS answer doesn't move it back
   const [pickedByHand, setPickedByHand] = useState(false);
@@ -59,6 +66,8 @@ export default function ReportForm() {
   const [geoError, setGeoError] = useState<string | null>(null);
   const [locating, setLocating] = useState(false);
   const asking = useRef(0);
+  // ends the running searches for the position, for when the person taps the map instead
+  const stopLocating = useRef<(() => void)[]>([]);
   const [category, setCategory] = useState<Category>("groapa");
   const [description, setDescription] = useState("");
   const [busy, setBusy] = useState(false);
@@ -89,9 +98,19 @@ export default function ReportForm() {
 
   function onPhoto(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0] ?? null;
+    const small = file ? shrinkPhoto(file) : null;
     setPhoto(file);
-    shrunk.current = file ? shrinkPhoto(file) : null;
+    setPhotoError(null);
+    shrunk.current = small;
     setPreview(file ? URL.createObjectURL(file) : null);
+    // Said now, not after everything else is filled in.
+    small?.catch((err: Error) => {
+      if (shrunk.current !== small) return; // another photo was picked meanwhile
+      shrunk.current = null;
+      setPhoto(null);
+      setPreview(null);
+      setPhotoError(err.message);
+    });
     if (file) void locate();
   }
 
@@ -115,6 +134,7 @@ export default function ReportForm() {
         }),
         // a prompt that never shows up would otherwise leave the form waiting forever
         new Promise<never>((_, reject) => setTimeout(() => reject(new Error("no answer")), 25000)),
+        new Promise<never>((_, reject) => stopLocating.current.push(() => reject(new Error("picked by hand")))),
       ]);
       if (byHand.current) return null;
       setCoords(found);
@@ -139,6 +159,8 @@ export default function ReportForm() {
     setPickedByHand(true);
     setCoords(at);
     setGeoError(null);
+    stopLocating.current.forEach((stop) => stop());
+    stopLocating.current = [];
   }, []);
 
   function backToGps() {
@@ -149,7 +171,7 @@ export default function ReportForm() {
 
   async function createReport(at: Coords, withoutAccount = false) {
     if (challenge && !altcha) {
-      setError("Bifează verificarea de mai jos.");
+      setError("Bifează verificarea de mai sus.");
       return;
     }
     setBusy(true);
@@ -167,20 +189,26 @@ export default function ReportForm() {
       reportKey.current ??= crypto.randomUUID?.() ?? null;
       if (reportKey.current) body.set("key", reportKey.current);
 
-      const res = await fetch(`/api/reports${withoutAccount ? "?anonymous=1" : ""}`, { method: "POST", body });
+      const res = await fetch(`/api/reports${withoutAccount ? "?anonymous=1" : ""}`, {
+        method: "POST",
+        body,
+        signal: AbortSignal.timeout(SEND_MS),
+      }).catch(() => {
+        throw new Error(`${noConnection} Poza și textul au rămas aici.`);
+      });
       const data = await res.json().catch(() => ({}));
       if (data.expired) {
         setExpired(true);
         router.refresh(); // the header still shows the account
         return;
       }
-      if (!res.ok) {
+      if (!res.ok || !data.id) {
         if (data.challenge) setChallenge(true);
         if (challenge || data.challenge) {
           setAltcha(null);
           setWidgetKey((k) => k + 1);
         }
-        throw new Error(data.error ?? "A apărut o eroare.");
+        throw new Error(errorText(res.status, data));
       }
       setDuplicates(null);
       setChallenge(false);
@@ -199,7 +227,7 @@ export default function ReportForm() {
     setError(null);
     setExpired(false);
     if (!photo) return setError("Adaugă o poză.");
-    if (challenge && !altcha) return setError("Bifează verificarea de mai jos.");
+    if (challenge && !altcha) return setError("Bifează verificarea de mai sus.");
 
     // Still no position: this tap asks again, and the report goes as soon as it comes.
     setBusy(true);
@@ -209,6 +237,9 @@ export default function ReportForm() {
     const at = (readAgain ? null : coords) ?? (await locate(readAgain));
     if (!at) {
       setBusy(false);
+      // The pin was just put on the map during the search. The first tap is often only near the
+      // place, so the person can still move it and presses send when it is right.
+      if (byHand.current) return;
       if (readAgain) setCoords(null);
       return setError(
         noMap
@@ -227,7 +258,7 @@ export default function ReportForm() {
         lat: String(at.lat),
         lng: String(at.lng),
       });
-      const res = await fetch(`/api/reports/nearby?${params}`);
+      const res = await fetch(`/api/reports/nearby?${params}`, { signal: AbortSignal.timeout(CHECK_MS) });
       const nearby = res.ok ? ((await res.json()) as NearbyReport[]) : [];
       if (nearby.length > 0) {
         setDuplicates(nearby);
@@ -253,6 +284,7 @@ export default function ReportForm() {
 
   function reset() {
     setPhoto(null);
+    setPhotoError(null);
     shrunk.current = null;
     setPreview(null);
     setCoords(null);
@@ -422,6 +454,11 @@ export default function ReportForm() {
           {/* no capture attribute, so phones offer both the camera and the gallery */}
           <input type="file" accept="image/*" className="hidden" onChange={onPhoto} />
         </label>
+        {photoError && (
+          <p role="alert" className="mt-2 font-body-sm text-body-sm text-error">
+            {photoError}
+          </p>
+        )}
         {photo ? (
           <div className="mt-3">
             <div className="isolate h-56 overflow-hidden rounded-xl border border-outline-variant">
