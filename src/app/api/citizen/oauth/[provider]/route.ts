@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { buildAuthorizeUrl, isOAuthProvider, providerConfig } from "@/features/oauth/providers";
+import { pageRoute, redirectTo } from "@/features/oauth/page-route";
+import { buildAuthorizeUrl, isOAuthProvider, providerConfig, providerLabels } from "@/features/oauth/providers";
 import { startOAuthFlow } from "@/features/oauth/store";
 import { currentCitizen } from "@/features/citizens/session";
 import { appUrl } from "@/server/mail";
@@ -14,11 +15,10 @@ import { safeRoute } from "@/server/http/safe-route";
 
 export const runtime = "nodejs";
 
-function redirect(base: string, path: string) {
-  return NextResponse.redirect(new URL(path, base), {
-    status: 302,
-    headers: { "Cache-Control": "no-store" },
-  });
+// The provider always sends people back to APP_URL, and the cookie that has to be there on the
+// return belongs to the address where the sign in started. So both must be the same one.
+function onAppUrl(req: Request, base: string) {
+  return req.headers.get("host") === new URL(base).host;
 }
 
 async function handleGet(req: Request, { params }: { params: Promise<{ provider: string }> }) {
@@ -31,16 +31,21 @@ async function handleGet(req: Request, { params }: { params: Promise<{ provider:
 
   const config = providerConfig(provider);
   if (!base || !config) {
-    return redirect(fallbackOrigin, `/sign-in?oauth_error=not_configured&provider=${provider}`);
+    return redirectTo(fallbackOrigin, `/sign-in?oauth_error=not_configured&provider=${provider}`);
+  }
+
+  // Connecting a provider to an account is the POST below, never a plain link.
+  if (url.searchParams.get("mode") === "link") return redirectTo(base, "/profile#setari");
+
+  const nextPath = safeNext(url.searchParams.get("next"), "/");
+  // At most one move: if APP_URL itself forwards somewhere else, this would go round forever.
+  if (!onAppUrl(req, base) && !url.searchParams.has("moved")) {
+    return redirectTo(base, `/api/citizen/oauth/${provider}?moved=1&next=${encodeURIComponent(nextPath)}`);
   }
 
   const limit = await hit(rules.oauthStartIp, limitKey(req));
-  if (limit.blocked) return tooMany(limit.retryAfter);
+  if (limit.blocked) return redirectTo(base, `/sign-in?oauth_error=too_many&provider=${provider}`);
 
-  // Connecting a provider to an account is the POST below, never a plain link.
-  if (url.searchParams.get("mode") === "link") return redirect(base, "/profile#setari");
-
-  const nextPath = safeNext(url.searchParams.get("next"), "/");
   const { state, codeChallenge } = await startOAuthFlow({ provider, mode: "login", userId: null, nextPath });
   const redirectUri = `${base}/api/citizen/oauth/${provider}/callback`;
   const authorizeUrl = buildAuthorizeUrl(config, { redirectUri, state, codeChallenge });
@@ -70,6 +75,9 @@ async function handlePost(req: Request, { params }: { params: Promise<{ provider
   const base = appUrl(req);
   const config = providerConfig(provider);
   if (!base || !config) return fail(503, "Această metodă de conectare nu este activă momentan.");
+  if (!onAppUrl(req, base)) {
+    return fail(400, `Contul ${providerLabels[provider]} se conectează de pe adresa principală a site-ului: ${base}/profile`);
+  }
 
   const parsed = linkInput.safeParse(await req.json().catch(() => null));
   if (!parsed.success) return fail(400, "Scrie parola contului tău Aici.");
@@ -90,5 +98,5 @@ async function handlePost(req: Request, { params }: { params: Promise<{ provider
   return json({ url: buildAuthorizeUrl(config, { redirectUri, state, codeChallenge }) });
 }
 
-export const GET = safeRoute(handleGet);
+export const GET = pageRoute(handleGet);
 export const POST = safeRoute(handlePost);

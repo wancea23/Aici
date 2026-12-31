@@ -4,6 +4,7 @@ export type OAuthErrorCode =
   | "cancelled"
   | "state_invalid"
   | "provider_error"
+  | "too_many"
   | "not_configured"
   | "unverified_email"
   | "other_provider_exists"
@@ -112,6 +113,8 @@ export function oauthErrorMessage(code: string | undefined, provider?: OAuthProv
       return "Sesiunea de conectare a expirat sau nu mai este valabilă. Încearcă din nou.";
     case "provider_error":
       return `Nu am putut finaliza conectarea cu ${label}. Încearcă din nou.`;
+    case "too_many":
+      return "Prea multe încercări. Mai încearcă peste cel mult 15 minute sau intră cu email și parolă.";
     case "not_configured":
       return `Conectarea cu ${label} nu este activă momentan.`;
     case "unverified_email":

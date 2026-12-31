@@ -1,4 +1,4 @@
-import { after, NextResponse } from "next/server";
+import { after } from "next/server";
 import {
   exchangeCodeForProfile,
   isOAuthProvider,
@@ -7,6 +7,7 @@ import {
   type OAuthProvider,
 } from "@/features/oauth/providers";
 import { decideOAuthLink, decideOAuthLogin, type OAuthErrorCode } from "@/features/oauth/decision";
+import { pageRoute, redirectTo } from "@/features/oauth/page-route";
 import {
   consumeOAuthState,
   createOAuthCitizen,
@@ -15,24 +16,19 @@ import {
   linkIdentityDirect,
   listCitizenIdentities,
   startPendingLink,
+  startSocialSession,
 } from "@/features/oauth/store";
 import { auditCitizen } from "@/features/citizens/accounts";
 import { currentCitizen, startCitizenSession } from "@/features/citizens/session";
 import { startLoginChallenge } from "@/features/two-factor/challenge";
 import { appUrl, canSendMail, oauthLinkMail, sendMail } from "@/server/mail";
 import { safeNext } from "@/server/http/redirect";
+import { limitKey } from "@/server/http/request";
 import { fail } from "@/server/http/responses";
 import { providerIndex } from "@/server/security/crypto";
-import { safeRoute } from "@/server/http/safe-route";
+import { hit, rules } from "@/server/security/rate-limit";
 
 export const runtime = "nodejs";
-
-function redirect(base: string, path: string) {
-  return NextResponse.redirect(new URL(path, base), {
-    status: 302,
-    headers: { "Cache-Control": "no-store" },
-  });
-}
 
 function errorPath(mode: "login" | "link", code: OAuthErrorCode, provider: OAuthProvider) {
   if (mode === "link") {
@@ -52,6 +48,28 @@ function notifyLinked(base: string, email: string, provider: OAuthProvider) {
   });
 }
 
+// Opens the account behind a connected Google, Facebook or GitHub login. Social login never
+// bypasses Aici's own TOTP two-step sign in.
+async function signIn(
+  base: string,
+  provider: OAuthProvider,
+  subjectHash: string,
+  user: { id: string; twoFactor: boolean },
+  next: string
+) {
+  if (user.twoFactor) {
+    await startLoginChallenge("citizen", user.id);
+    await auditCitizen("citizen.oauth_login_first_factor", "success", user.id, { provider });
+    return redirectTo(base, `/sign-in?step=code&next=${encodeURIComponent(next)}`);
+  }
+  if (!(await startSocialSession(user.id, provider, subjectHash))) {
+    await auditCitizen("citizen.oauth_login", "failure", user.id, { provider, reason: "disconnected" });
+    return redirectTo(base, errorPath("login", "state_invalid", provider));
+  }
+  await auditCitizen("citizen.oauth_login", "success", user.id, { provider });
+  return redirectTo(base, next);
+}
+
 async function handleGet(req: Request, { params }: { params: Promise<{ provider: string }> }) {
   const { provider } = await params;
   if (!isOAuthProvider(provider)) return fail(404, "Furnizor necunoscut.");
@@ -62,22 +80,30 @@ async function handleGet(req: Request, { params }: { params: Promise<{ provider:
 
   const config = providerConfig(provider);
   if (!base || !config) {
-    return redirect(fallbackOrigin, errorPath("login", "not_configured", provider));
+    return redirectTo(fallbackOrigin, errorPath("login", "not_configured", provider));
   }
 
   // Always consume the one-time state first so replay is impossible even on error paths.
   const state = await consumeOAuthState(provider, url.searchParams.get("state"));
-  if (!state) {
-    await auditCitizen("citizen.oauth_callback", "failure", undefined, { provider, reason: "state_invalid" });
-    return redirect(base, errorPath("login", "state_invalid", provider));
+  if (state === "not_started" || state === "invalid") {
+    // Anyone can open this address and an audit row can never be deleted. So a visit without our
+    // cookie leaves none, and one with a wrong or made up cookie counts like a start.
+    if (state === "invalid" && !(await hit(rules.oauthStartIp, limitKey(req))).blocked) {
+      await auditCitizen("citizen.oauth_callback", "failure", undefined, { provider, reason: "state_invalid" });
+    }
+    return redirectTo(base, errorPath("login", "state_invalid", provider));
   }
 
-  if (url.searchParams.get("error")) {
-    await auditCitizen("citizen.oauth_callback", "failure", state.userId ?? undefined, {
-      provider,
-      reason: "cancelled",
-    });
-    return redirect(base, errorPath(state.mode, "cancelled", provider));
+  const error = url.searchParams.get("error");
+  if (error) {
+    // access_denied is the person saying no. Anything else is a problem at the provider or in our
+    // settings there, so the team has to find it in the server log.
+    const reason = error === "access_denied" ? "cancelled" : "provider_error";
+    if (reason === "provider_error") {
+      console.error("oauth provider answered with an error", provider, error.replace(/[^a-z_]/gi, "").slice(0, 40));
+    }
+    await auditCitizen("citizen.oauth_callback", "failure", state.userId ?? undefined, { provider, reason });
+    return redirectTo(base, errorPath(state.mode, reason, provider));
   }
 
   const code = url.searchParams.get("code");
@@ -86,7 +112,7 @@ async function handleGet(req: Request, { params }: { params: Promise<{ provider:
       provider,
       reason: "missing_code",
     });
-    return redirect(base, errorPath(state.mode, "provider_error", provider));
+    return redirectTo(base, errorPath(state.mode, "provider_error", provider));
   }
 
   const redirectUri = `${base}/api/citizen/oauth/${provider}/callback`;
@@ -99,7 +125,7 @@ async function handleGet(req: Request, { params }: { params: Promise<{ provider:
       provider,
       reason: "exchange_failed",
     });
-    return redirect(base, errorPath(state.mode, "provider_error", provider));
+    return redirectTo(base, errorPath(state.mode, "provider_error", provider));
   }
 
   const subjectHash = providerIndex(provider, profile.providerUserId);
@@ -113,7 +139,7 @@ async function handleGet(req: Request, { params }: { params: Promise<{ provider:
         provider,
         reason: "session_required",
       });
-      return redirect(base, errorPath("login", "session_required", provider));
+      return redirectTo(base, errorPath("login", "session_required", provider));
     }
 
     const [existingIdentity, ownIdentities] = await Promise.all([
@@ -128,36 +154,37 @@ async function handleGet(req: Request, { params }: { params: Promise<{ provider:
 
     if (decision.action === "reject") {
       await auditCitizen("citizen.oauth_link", "failure", citizen.id, { provider, reason: decision.error });
-      return redirect(base, errorPath("link", decision.error, provider));
+      return redirectTo(base, errorPath("link", decision.error, provider));
     }
     if (decision.action === "already_linked_self") {
-      return redirect(base, `/profile?oauth_linked=${provider}#setari`);
+      return redirectTo(base, `/profile?oauth_linked=${provider}#setari`);
     }
 
     const linked = await linkIdentityDirect({
       userId: citizen.id,
       provider,
       providerUserHash: subjectHash,
-      providerEmail: profile.email,
     });
     if (linked === "linked") {
       await auditCitizen("citizen.oauth_link", "success", citizen.id, { provider, mode: "profile" });
       notifyLinked(base, citizen.email, provider);
-      return redirect(base, `/profile?oauth_linked=${provider}#setari`);
+      return redirectTo(base, `/profile?oauth_linked=${provider}#setari`);
     }
     if (linked === "already_self") {
-      return redirect(base, `/profile?oauth_linked=${provider}#setari`);
+      return redirectTo(base, `/profile?oauth_linked=${provider}#setari`);
     }
     await auditCitizen("citizen.oauth_link", "failure", citizen.id, { provider, reason: linked });
-    return redirect(base, errorPath("link", linked, provider));
+    return redirectTo(base, errorPath("link", linked, provider));
   }
 
   // Standard sign-in / sign-up flow.
-  const existingIdentityUser = await findIdentityUser(provider, subjectHash);
+  let existingIdentityUser = await findIdentityUser(provider, subjectHash);
   const emailOwner =
     !existingIdentityUser && profile.email && profile.emailVerified
       ? await findEmailOwnerForOAuth(profile.email, provider)
       : null;
+  // One person finishing in two tabs: the other one may have made the account between the two looks.
+  if (emailOwner) existingIdentityUser = await findIdentityUser(provider, subjectHash);
 
   const decision = decideOAuthLogin({
     existingIdentityUser,
@@ -167,34 +194,28 @@ async function handleGet(req: Request, { params }: { params: Promise<{ provider:
   });
 
   if (decision.action === "sign_in") {
-    // Social login never bypasses Aici's own TOTP two-step sign in.
-    if (decision.twoFactor) {
-      await startLoginChallenge("citizen", decision.userId);
-      await auditCitizen("citizen.oauth_login_first_factor", "success", decision.userId, { provider });
-      return redirect(base, `/sign-in?step=code&next=${encodeURIComponent(safeDestination)}`);
-    }
-    await startCitizenSession(decision.userId);
-    await auditCitizen("citizen.oauth_login", "success", decision.userId, { provider });
-    return redirect(base, safeDestination);
+    return signIn(base, provider, subjectHash, { id: decision.userId, twoFactor: decision.twoFactor }, safeDestination);
   }
 
   if (decision.action === "create_user") {
     if (!profile.email) {
-      return redirect(base, errorPath("login", "unverified_email", provider));
+      return redirectTo(base, errorPath("login", "unverified_email", provider));
     }
     const created = await createOAuthCitizen({
       email: profile.email,
       provider,
       providerUserHash: subjectHash,
-      providerEmail: profile.email,
     });
-    if (created === "email_exists") {
+    if (created === "exists") {
+      // made a moment ago: by the same person in another tab, or with another sign in method
+      const winner = await findIdentityUser(provider, subjectHash);
+      if (winner) return signIn(base, provider, subjectHash, winner, safeDestination);
       await auditCitizen("citizen.oauth_signup", "failure", undefined, { provider, reason: "race_email_exists" });
-      return redirect(base, errorPath("login", "other_provider_exists", provider));
+      return redirectTo(base, errorPath("login", "other_provider_exists", provider));
     }
     await startCitizenSession(created.id);
     await auditCitizen("citizen.oauth_signup", "success", created.id, { provider });
-    return redirect(base, safeDestination);
+    return redirectTo(base, safeDestination);
   }
 
   if (decision.action === "require_password_link") {
@@ -202,15 +223,14 @@ async function handleGet(req: Request, { params }: { params: Promise<{ provider:
       userId: decision.userId,
       provider,
       providerUserHash: subjectHash,
-      providerEmail: profile.email,
       nextPath: safeDestination,
     });
     await auditCitizen("citizen.oauth_link_required", "success", decision.userId, { provider });
-    return redirect(base, "/sign-in/link");
+    return redirectTo(base, "/sign-in/link");
   }
 
   await auditCitizen("citizen.oauth_login", "failure", emailOwner?.id, { provider, reason: decision.error });
-  return redirect(base, errorPath("login", decision.error, provider));
+  return redirectTo(base, errorPath("login", decision.error, provider));
 }
 
-export const GET = safeRoute(handleGet);
+export const GET = pageRoute(handleGet);

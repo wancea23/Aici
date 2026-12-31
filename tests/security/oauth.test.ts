@@ -74,6 +74,20 @@ test("provider configs require both id and secret, and test base URL only accept
   assert.equal(authUrl.searchParams.get("scope"), "openid email profile");
 });
 
+test("the test provider is loud when it is on, and never on at Vercel", (t) => {
+  const warn = t.mock.method(console, "warn", () => {});
+  const env = { GOOGLE_CLIENT_ID: "g-id", GOOGLE_CLIENT_SECRET: "g-sec", OAUTH_TEST_BASE_URL: "http://127.0.0.1:3099" };
+
+  const live = providerConfig("google", { ...env, VERCEL: "1" })!;
+  assert.equal(live.tokenUrl, "https://oauth2.googleapis.com/token");
+  assert.equal(warn.mock.callCount(), 0);
+
+  assert.equal(providerConfig("google", env)!.tokenUrl, "http://127.0.0.1:3099/google/token");
+  providerConfig("google", env);
+  assert.equal(warn.mock.callCount(), 1, "said once, not on every sign in");
+  assert.match(String(warn.mock.calls[0].arguments[0]), /OAUTH_TEST_BASE_URL/);
+});
+
 test("exchangeCodeForProfile parses Google, Facebook (with appsecret_proof), and GitHub verified primary email", async () => {
   const seen: { url: string; headers: Headers; body?: string }[] = [];
   const fakeFetch: typeof fetch = async (input, init) => {

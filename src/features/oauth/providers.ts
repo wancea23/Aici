@@ -85,6 +85,8 @@ export function parseLoopbackTestBase(raw: string | undefined): string | null {
   }
 }
 
+let testBaseReported = false;
+
 export function providerConfig(
   provider: OAuthProvider,
   env: Record<string, string | undefined> = process.env
@@ -95,8 +97,13 @@ export function providerConfig(
   if (!clientId || !clientSecret) return null;
 
   const live = LIVE_ENDPOINTS[provider];
-  const testBase = parseLoopbackTestBase(env.OAUTH_TEST_BASE_URL);
+  // Never on Vercel, where the real visitors are. NODE_ENV can't tell, CI tests a production build.
+  const testBase = env.VERCEL ? null : parseLoopbackTestBase(env.OAUTH_TEST_BASE_URL);
   if (testBase) {
+    if (!testBaseReported) {
+      console.warn(`OAUTH_TEST_BASE_URL is set: whatever runs on ${testBase} decides who signs in. Only for tests.`);
+      testBaseReported = true;
+    }
     return {
       provider,
       clientId,

@@ -37,6 +37,11 @@ test("every sign in cookie is __Host-, HttpOnly, Secure and SameSite", async () 
   // with two-step sign in on, the password gives only the cookie for the second step
   await sql`update staff_users set totp_enabled_at = now(), totp_secret = 'x' where id = ${staff.id}`;
   cookies.push({ ...readCookie((await staffLogin()).headers, "aici_2fa_staff"), sameSite: "samesite=strict" });
+  // Lax for citizens: they can also get here on the way back from Google, and a browser leaves a
+  // Strict cookie out of that page load, so the code form would never appear
+  await sql`update citizen_users set totp_enabled_at = now(), totp_secret = 'x' where id = ${citizen.id}`;
+  const halfway = await call("/api/citizen/login", { body: { email: citizen.email, password: PASSWORD } });
+  cookies.push({ ...readCookie(halfway.headers, "aici_2fa_citizen"), sameSite: "samesite=lax" });
 
   for (const { name, attributes, sameSite } of cookies) {
     // __Host-: the browser takes it only over HTTPS, for this exact host and the whole site

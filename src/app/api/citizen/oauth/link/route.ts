@@ -2,9 +2,8 @@ import { after } from "next/server";
 import { z } from "zod";
 import { oauthErrorMessage } from "@/features/oauth/decision";
 import { providerLabels } from "@/features/oauth/providers";
-import { clearPendingLink, completePendingLink, currentPendingLink } from "@/features/oauth/store";
+import { clearPendingLink, completePendingLink, currentPendingLink, startSocialSession } from "@/features/oauth/store";
 import { auditCitizen } from "@/features/citizens/accounts";
-import { startCitizenSession } from "@/features/citizens/session";
 import { checkSecondFactor } from "@/features/two-factor/store";
 import { appUrl, canSendMail, oauthLinkMail, sendMail } from "@/server/mail";
 import { safeNext } from "@/server/http/redirect";
@@ -91,7 +90,9 @@ async function handlePost(req: Request) {
     return fail(409, oauthErrorMessage(outcome, pending.provider) ?? "Contul nu poate fi conectat.");
   }
 
-  await startCitizenSession(pending.userId);
+  if (!(await startSocialSession(pending.userId, pending.provider, pending.providerUserHash))) {
+    return fail(401, "Cererea de conectare a expirat. Începe din nou.", { restart: true });
+  }
   await auditCitizen("citizen.oauth_link", "success", pending.userId, {
     provider: pending.provider,
     mode: "password_confirm",
