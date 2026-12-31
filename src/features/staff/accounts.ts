@@ -1,5 +1,6 @@
 import "server-only";
 import sql from "@/server/db/owner";
+import { appUrl } from "@/server/mail";
 import { newToken, sha256 } from "@/server/security/tokens";
 import type { Role } from "@/features/staff/session";
 
@@ -267,8 +268,10 @@ export async function listAudit(limit = 100): Promise<AuditItem[]> {
   }));
 }
 
+// Like the links in emails these start from APP_URL. The address in the request can be an internal
+// one, "localhost" for example, that opens nothing on the other person's computer.
 export function linkFor(req: Request, path: string, token: string) {
-  const url = new URL(path, req.url);
+  const url = new URL(path, appUrl(req) ?? req.url);
   url.searchParams.set("token", token);
   return url.toString();
 }

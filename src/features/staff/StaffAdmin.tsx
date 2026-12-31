@@ -30,6 +30,11 @@ const confirmText: Partial<Record<Action, string>> = {
     "Oprești verificarea în doi pași pentru acest cont? Fă asta doar dacă persoana a pierdut telefonul și codurile de rezervă. Sesiunile active se închid.",
 };
 
+// The link and the error appear above the list. From a row far down they would be out of sight.
+function scrollToMe(element: HTMLElement | null) {
+  element?.scrollIntoView({ block: "center" });
+}
+
 function CardTitle({ icon, title, note }: { icon: IconNode; title: string; note: string }) {
   return (
     <div className="flex items-start gap-3">
@@ -144,7 +149,7 @@ export default function StaffAdmin({ staff, selfId }: { staff: StaffListItem[]; 
         </form>
 
         {link && (
-          <div className="mt-5 rounded-lg bg-surface-container-low p-4">
+          <div ref={scrollToMe} className="mt-5 rounded-lg bg-surface-container-low p-4">
             <p className="flex gap-2 font-body-sm text-body-sm text-on-surface">
               <Icon node={CircleCheck} className="mt-0.5 h-4 w-4 shrink-0 text-primary" />
               {link.note}
@@ -152,6 +157,7 @@ export default function StaffAdmin({ staff, selfId }: { staff: StaffListItem[]; 
             <div className="mt-3 flex gap-2">
               <input
                 readOnly
+                autoFocus
                 value={link.url}
                 onFocus={(e) => e.target.select()}
                 aria-label="Link"
@@ -167,7 +173,11 @@ export default function StaffAdmin({ staff, selfId }: { staff: StaffListItem[]; 
       </section>
 
       {error && (
-        <p role="alert" className="rounded-lg bg-error-container px-4 py-3 font-body-sm text-body-sm text-on-error-container">
+        <p
+          ref={scrollToMe}
+          role="alert"
+          className="rounded-lg bg-error-container px-4 py-3 font-body-sm text-body-sm text-on-error-container"
+        >
           {error}
         </p>
       )}
