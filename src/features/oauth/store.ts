@@ -371,6 +371,8 @@ export async function unlinkIdentity(
     }
 
     await tx`delete from citizen_identities where user_id = ${userId} and provider = ${provider}`;
+    // a sign in through it may be waiting for the code right now
+    await tx`delete from login_challenges where account_type = 'citizen' and user_id = ${userId}`;
     return "unlinked" as const;
   });
 }

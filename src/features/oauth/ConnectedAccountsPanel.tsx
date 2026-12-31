@@ -30,8 +30,8 @@ export default function ConnectedAccountsPanel({
   const [busyProvider, setBusyProvider] = useState<OAuthProvider | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [unlinked, setUnlinked] = useState<OAuthProvider | null>(null);
-  // the provider being connected, while the panel asks for the password (and the 2FA code)
-  const [connecting, setConnecting] = useState<OAuthProvider | null>(null);
+  // the provider being connected or disconnected, while the panel asks for the password (and the 2FA code)
+  const [asking, setAsking] = useState<OAuthProvider | null>(null);
   const [password, setPassword] = useState("");
   const [code, setCode] = useState("");
   const [needCode, setNeedCode] = useState(false);
@@ -46,43 +46,42 @@ export default function ConnectedAccountsPanel({
 
   const allowUnlink = canUnlinkProvider({ hasPassword, linkedCount: identities.length });
 
-  async function unlink(provider: OAuthProvider) {
-    setError(null);
-    setUnlinked(null);
-    setBusyProvider(provider);
-    const res = await sendJson("/api/citizen/oauth/unlink", { provider });
-    setBusyProvider(null);
-    if (!res.ok) {
-      setError(res.data.error ?? "Nu s-a putut deconecta contul.");
-      return;
-    }
-    setUnlinked(provider);
-    router.replace("/profile#setari");
-    router.refresh();
-  }
-
   function closeForm() {
-    setConnecting(null);
+    setAsking(null);
     setPassword("");
     setCode("");
     setNeedCode(false);
     setError(null);
   }
 
-  async function connect(provider: OAuthProvider) {
+  async function submit(provider: OAuthProvider, linked: boolean) {
     setError(null);
     setBusyProvider(provider);
-    const res = await sendJson(`/api/citizen/oauth/${provider}`, {
-      ...(password ? { password } : {}),
-      ...(code ? { code } : {}),
-    });
+    const proof = { ...(password ? { password } : {}), ...(code ? { code } : {}) };
+    const res = linked
+      ? await sendJson("/api/citizen/oauth/unlink", { provider, ...proof })
+      : await sendJson(`/api/citizen/oauth/${provider}`, proof);
     if (res.ok && typeof res.data.url === "string") {
       window.location.assign(res.data.url);
       return;
     }
     setBusyProvider(null);
     if (res.data.needCode) setNeedCode(true);
-    if (!res.ok) setError(res.data.error ?? "Nu s-a putut conecta contul.");
+    if (!res.ok) setError(res.data.error ?? `Nu s-a putut ${linked ? "deconecta" : "conecta"} contul.`);
+    if (res.data.ok) {
+      closeForm();
+      setUnlinked(provider);
+      router.replace("/profile#setari");
+      router.refresh();
+    }
+  }
+
+  // An account without a password has nothing to type, the server looks how fresh the sign in is.
+  function start(provider: OAuthProvider, linked: boolean) {
+    closeForm();
+    setUnlinked(null);
+    if (hasPassword) setAsking(provider);
+    else submit(provider, linked);
   }
 
   return (
@@ -129,6 +128,8 @@ export default function ConnectedAccountsPanel({
           {providers.map((provider) => {
             const linked = byProvider.get(provider);
             const label = providerLabels[provider];
+            const verb = linked ? "Deconectează" : "Conectează";
+            const busy = linked ? "Se deconectează..." : "Se conectează...";
             return (
               <li
                 key={provider}
@@ -154,48 +155,33 @@ export default function ConnectedAccountsPanel({
                   )}
                 </div>
 
-                {linked ? (
-                  <button
-                    type="button"
-                    disabled={!allowUnlink || busyProvider !== null}
-                    title={
-                      allowUnlink
-                        ? `Deconectează ${label}`
-                        : "Setează mai întâi o parolă sau conectează un alt cont înainte de a deconecta ultima metodă."
-                    }
-                    onClick={() => unlink(provider)}
-                    className={`${small} ${ghostButton}`}
-                  >
-                    <Icon node={Unlink} className="h-3.5 w-3.5" />
-                    {busyProvider === provider ? "Se deconectează..." : "Deconectează"}
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    disabled={busyProvider !== null}
-                    aria-expanded={hasPassword ? connecting === provider : undefined}
-                    onClick={() => {
-                      closeForm();
-                      if (hasPassword) setConnecting(provider);
-                      else connect(provider);
-                    }}
-                    className={`${small} ${tealButton}`}
-                  >
-                    <Icon node={Link2} className="h-3.5 w-3.5" />
-                    Conectează
-                  </button>
-                )}
+                <button
+                  type="button"
+                  disabled={(linked && !allowUnlink) || busyProvider !== null}
+                  title={
+                    linked && !allowUnlink
+                      ? "Setează mai întâi o parolă sau conectează un alt cont înainte de a deconecta ultima metodă."
+                      : `${verb} ${label}`
+                  }
+                  aria-expanded={hasPassword ? asking === provider : undefined}
+                  onClick={() => start(provider, Boolean(linked))}
+                  className={`${small} ${linked ? ghostButton : tealButton}`}
+                >
+                  <Icon node={linked ? Unlink : Link2} className="h-3.5 w-3.5" />
+                  {busyProvider === provider && !hasPassword ? busy : verb}
+                </button>
 
-                {connecting === provider && !linked && (
+                {asking === provider && (
                   <form
                     onSubmit={(e) => {
                       e.preventDefault();
-                      connect(provider);
+                      submit(provider, Boolean(linked));
                     }}
                     className="w-full space-y-2 pt-1"
                   >
                     <label htmlFor="link-password" className="block text-xs text-slate-600 dark:text-slate-300">
-                      Scrie parola contului tău Aici ca să conectezi {label}.
+                      Scrie parola contului tău Aici ca să {linked ? "deconectezi" : "conectezi"} {label}.
+                      {linked && " Celelalte dispozitive vor fi și ele deconectate de la cont."}
                     </label>
                     <input
                       id="link-password"
@@ -226,7 +212,7 @@ export default function ConnectedAccountsPanel({
                     )}
                     <div className="flex flex-wrap gap-2">
                       <button type="submit" disabled={busyProvider !== null} className={`${small} ${tealButton}`}>
-                        {busyProvider === provider ? "Se conectează..." : "Continuă"}
+                        {busyProvider === provider ? busy : "Continuă"}
                       </button>
                       <button type="button" onClick={closeForm} className={`${small} ${ghostButton}`}>
                         Renunță

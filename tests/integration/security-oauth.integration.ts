@@ -505,7 +505,7 @@ test("a reset right after the password step leaves no session of that step open"
   assert.equal((await sql`select id from citizen_identities where user_id = ${citizen.id}`).length, 0);
 });
 
-test("disconnecting a social account signs the other devices out", async () => {
+test("disconnecting a social account asks for the password and signs the other devices out", async () => {
   const { default: sql } = await loadOwner();
   const citizen = await newCitizen(PASSWORD);
   const owner = await newCitizenSession(citizen.id);
@@ -516,7 +516,22 @@ test("disconnecting a social account signs the other devices out", async () => {
   const open = async (cookie: string) => (await call("/api/citizen/export", { cookie })).status;
   assert.equal(await open(stranger), 200);
 
-  assert.equal((await call("/api/citizen/oauth/unlink", { body: { provider: "google" }, cookie: owner.cookie })).status, 200);
+  // a borrowed session alone can't throw the owner out
+  const unlink = (cookie: string, proof = {}) => call("/api/citizen/oauth/unlink", { body: { provider: "google", ...proof }, cookie });
+  for (const proof of [{}, { password: "gresita" }]) assert.equal((await unlink(stranger, proof)).status, 401);
+  assert.equal((await sql`select id from citizen_identities where user_id = ${citizen.id}`).length, 1);
+  assert.equal(await open(owner.cookie), 200);
+
+  // with two-step sign in the code too: the answer asks for it, and nothing is disconnected yet
+  await sql`update citizen_users set totp_enabled_at = now() where id = ${citizen.id}`;
+  assert.equal((await unlink(owner.cookie, { password: PASSWORD })).data.needCode, true);
+  assert.equal((await sql`select id from citizen_identities where user_id = ${citizen.id}`).length, 1);
+  const halfway = await begin();
+  assert.ok((await finish(halfway.callback, halfway.cookie)).location.includes("step=code"));
+  await sql`update citizen_users set totp_enabled_at = null where id = ${citizen.id}`;
+
+  assert.equal((await unlink(owner.cookie, { password: PASSWORD })).status, 200);
+  assert.deepEqual(await openDoors(citizen.id), ["session"], "only the one of the owner, and no step that waits for a code");
   assert.equal(await open(stranger), 401, "whoever came in with that Google account is still inside");
   assert.equal(await open(owner.cookie), 200, "the owner stays signed in here");
 });

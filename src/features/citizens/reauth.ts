@@ -6,7 +6,7 @@ import { fail, json, tooMany } from "@/server/http/responses";
 import { verifyPassword } from "@/server/security/password";
 import { clearLimit, release, reserve, rules } from "@/server/security/rate-limit";
 
-// Asked before a new way to sign in is added to an account. A session alone is not enough:
+// Asked before a way to sign in is added to an account or taken away. A session alone is not enough:
 // someone at a borrowed browser could connect their own Google and keep the account for good.
 // Returns null when the owner is confirmed, otherwise the answer to send back.
 export async function confirmOwner(
