@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+
 /** @type {import('next').NextConfig} */
 const securityHeaders = [
   { key: "X-Content-Type-Options", value: "nosniff" },
@@ -47,6 +49,8 @@ const ortExcludes = [
 ];
 
 const nextConfig = {
+  // Part of the address of ALTCHA's worker file, see src/app/altcha.
+  env: { ALTCHA_VERSION: JSON.parse(readFileSync("node_modules/altcha/package.json", "utf8")).version },
   // No "X-Powered-By: Next.js" on every response, it only tells an attacker what to look up.
   poweredByHeader: false,
   // No image optimizer, the app shows photos with a plain <img>. Left on, /_next/image kept a

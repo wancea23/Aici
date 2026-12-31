@@ -17,7 +17,7 @@ export default function AltchaWidget({ onPayload }: { onPayload: (payload: strin
         // The external build has no workers of its own. The server's challenges use PBKDF2
         // (server/security/altcha.ts), solved by the worker served from src/app/altcha.
         for (const algorithm of ["PBKDF2/SHA-256", "PBKDF2/SHA-384", "PBKDF2/SHA-512"]) {
-          globalThis.$altcha.algorithms.set(algorithm, () => new Worker("/altcha/pbkdf2.js"));
+          globalThis.$altcha.algorithms.set(algorithm, () => new Worker(`/altcha/${process.env.ALTCHA_VERSION}/pbkdf2.js`));
         }
         return import("altcha/i18n/ro");
       })

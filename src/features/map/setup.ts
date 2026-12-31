@@ -4,7 +4,7 @@ import { mapOrNull } from "@/features/map/map-or-null";
 // Shared by every map in the app. Browser only: import it from components loaded with ssr: false.
 
 // The bundler breaks MapLibre's own worker lookup, see src/app/maplibre.
-maplibregl.setWorkerUrl("/maplibre/maplibre-gl-worker.mjs");
+maplibregl.setWorkerUrl(`/maplibre/${maplibregl.getVersion()}/maplibre-gl-worker.mjs`);
 
 const streetsStyle = "https://tiles.openfreemap.org/styles/bright";
 export const chisinau: [number, number] = [28.8638, 47.0105];
