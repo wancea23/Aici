@@ -6,7 +6,7 @@ import { ArrowRight, Eye, EyeOff, ShieldCheck } from "lucide";
 import Icon from "@/ui/Icon";
 import { sendJson } from "@/ui/api";
 import { inputClass, labelClass, linkClass, primaryButton } from "@/ui/themed-styles";
-import { providerLabels, type OAuthProvider } from "@/features/oauth/providers";
+import { providerLabels, type OAuthProvider } from "@/features/oauth/labels";
 
 // Shown when a Google, Facebook, or GitHub login matches an existing email+password account.
 // Asking for the existing password (and 2FA code if enabled) prevents OAuth pre-hijacking.

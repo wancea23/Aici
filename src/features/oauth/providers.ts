@@ -1,17 +1,8 @@
+import "server-only";
 import { createHash, createHmac, randomBytes } from "node:crypto";
+import { OAUTH_PROVIDERS, type OAuthProvider } from "@/features/oauth/labels";
 
-export const OAUTH_PROVIDERS = ["google", "facebook", "github"] as const;
-export type OAuthProvider = (typeof OAUTH_PROVIDERS)[number];
-
-export const providerLabels: Record<OAuthProvider, string> = {
-  google: "Google",
-  facebook: "Facebook",
-  github: "GitHub",
-};
-
-export function isOAuthProvider(value: string): value is OAuthProvider {
-  return (OAUTH_PROVIDERS as readonly string[]).includes(value);
-}
+export { OAUTH_PROVIDERS, isOAuthProvider, providerLabels, type OAuthProvider } from "@/features/oauth/labels";
 
 export type ProviderConfig = {
   provider: OAuthProvider;

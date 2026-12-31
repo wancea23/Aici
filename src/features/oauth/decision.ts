@@ -1,4 +1,4 @@
-import { providerLabels, type OAuthProvider } from "@/features/oauth/providers";
+import { providerLabels, type OAuthProvider } from "@/features/oauth/labels";
 
 export type OAuthErrorCode =
   | "cancelled"

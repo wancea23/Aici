@@ -7,7 +7,7 @@ import { Link2, Unlink } from "lucide";
 import Icon from "@/ui/Icon";
 import { sendJson } from "@/ui/api";
 import { formatDay } from "@/ui/format";
-import { providerLabels, type OAuthProvider } from "@/features/oauth/providers";
+import { providerLabels, type OAuthProvider } from "@/features/oauth/labels";
 import { canUnlinkProvider } from "@/features/oauth/decision";
 import type { LinkedIdentity } from "@/features/oauth/store";
 import { field, ghostButton, inset, tealButton } from "@/features/citizens/profile/tones";
