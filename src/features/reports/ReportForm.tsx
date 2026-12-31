@@ -10,6 +10,7 @@ import Icon from "@/ui/Icon";
 import { errorText, noConnection } from "@/ui/api";
 import { inputClass, linkClass, primaryButton, secondaryButton } from "@/ui/themed-styles";
 import { categories, categoryLabels, statusLabels, type Category, type Status } from "@/features/reports/validation";
+import { clearDraft, readDraft, saveDraft } from "@/features/reports/draft";
 import { shrinkPhoto } from "@/features/photos/shrink-photo";
 import { howMany } from "@/ui/format";
 import type { Coords } from "@/features/map/LocationPicker";
@@ -48,7 +49,19 @@ function position(enableHighAccuracy: boolean, maximumAge: number) {
   );
 }
 
-export default function ReportForm() {
+// For a box that replaces the form after a tap on send. The page is still scrolled down to the
+// button, so the box is brought into view, and the focus makes a screen reader say it.
+const answerBox = {
+  role: "status",
+  tabIndex: -1,
+  ref: (box: HTMLDivElement | null) => {
+    box?.focus({ preventScroll: true });
+    box?.scrollIntoView({ block: "nearest" });
+  },
+};
+
+// account is the id of the signed-in citizen, null without an account.
+export default function ReportForm({ account }: { account: string | null }) {
   const router = useRouter();
   const [photo, setPhoto] = useState<File | null>(null);
   // The smaller copy that gets uploaded. Started as soon as the photo is picked, so it is
@@ -81,8 +94,11 @@ export default function ReportForm() {
   const [altcha, setAltcha] = useState<string | null>(null);
   // A solved puzzle works once, so the widget remounts after every attempt.
   const [widgetKey, setWidgetKey] = useState(0);
+  // the draft of this tab was read, so it can be written from now on
+  const [draftRead, setDraftRead] = useState(false);
 
   const pin = pickedByHand ? coords : null;
+  const finished = doneId !== null || followedId !== null;
 
   // A secret made for this report and sent with it. If the answer gets lost, the second try carries
   // the same one and the server knows it already saved the report. Any change makes it a new report.
@@ -90,6 +106,34 @@ export default function ReportForm() {
   useEffect(() => {
     reportKey.current = null;
   }, [photo, category, description, pin]);
+
+  useEffect(() => {
+    const draft = readDraft(account);
+    // The server can't see the draft, so it only goes in after the first render.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setDraftRead(true);
+    if (!draft) return;
+    setCategory(draft.category);
+    setDescription(draft.description);
+    if (draft.pin) {
+      byHand.current = true;
+      setPickedByHand(true);
+      setCoords(draft.pin);
+    }
+    // only once, a later change of account keeps what is on the screen
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    if (!draftRead) return;
+    if (finished || (!description && !pin && category === "groapa")) clearDraft();
+    else saveDraft({ category, description, pin }, account);
+  }, [draftRead, finished, category, description, pin, account]);
+
+  // The browser keeps a photo in memory for as long as its preview address exists.
+  useEffect(() => {
+    if (preview) return () => URL.revokeObjectURL(preview);
+  }, [preview]);
 
   const onAltcha = useCallback((payload: string | null) => {
     setAltcha(payload);
@@ -343,7 +387,7 @@ export default function ReportForm() {
 
   if (followedId) {
     return (
-      <div className="rounded-xl bg-primary/10 p-5 text-center">
+      <div {...answerBox} className="scroll-mt-20 rounded-xl bg-primary/10 p-5 text-center outline-none">
         <p className="font-label-lg text-label-lg text-primary">Bine, nu mai trimitem una nouă.</p>
         <p className="mt-1 font-body-sm text-body-sm text-on-surface-variant">
           Sesizarea existentă (cod {followedId.slice(0, 8)}) acoperă deja problema ta.
@@ -357,7 +401,7 @@ export default function ReportForm() {
 
   if (doneId) {
     return (
-      <div className="rounded-xl bg-primary/10 p-5 text-center">
+      <div {...answerBox} className="scroll-mt-20 rounded-xl bg-primary/10 p-5 text-center outline-none">
         <p className="font-label-lg text-label-lg text-primary">Sesizarea a fost trimisă.</p>
         <p className="mt-1 font-body-sm text-body-sm text-on-surface-variant">Cod: {doneId.slice(0, 8)}</p>
         <button onClick={reset} className={`mt-4 text-sm ${linkClass}`}>
@@ -370,12 +414,12 @@ export default function ReportForm() {
   if (duplicates && duplicates.length > 0) {
     return (
       <div className="space-y-4">
-        <div className="rounded-xl bg-amber-500/10 p-4">
+        <div {...answerBox} className="scroll-mt-20 rounded-xl bg-amber-500/10 p-4 outline-none">
           <p className="font-label-lg text-label-lg text-amber-700 dark:text-amber-400">
             Am găsit {duplicates.length === 1 ? "o sesizare" : `${duplicates.length} sesizări`}{" "}
             asemănătoare în apropiere.
           </p>
-          <p className="mt-1 font-body-sm text-body-sm text-amber-600 dark:text-amber-300">
+          <p className="mt-1 font-body-sm text-body-sm text-amber-700 dark:text-amber-300">
             Poate cineva a raportat deja aceeași problemă.
           </p>
         </div>
@@ -400,7 +444,9 @@ export default function ReportForm() {
                     {new Date(d.created_at).toLocaleDateString("ro-RO")}
                   </span>
                 </div>
-                {d.description && <p className="mt-1 font-body-sm text-body-sm text-on-surface-variant">{d.description}</p>}
+                {d.description && (
+                  <p className="mt-1 break-words font-body-sm text-body-sm text-on-surface-variant">{d.description}</p>
+                )}
               </div>
             </li>
           ))}
@@ -442,7 +488,7 @@ export default function ReportForm() {
   return (
     <form onSubmit={submit} className="space-y-5">
       <div>
-        <label className="flex cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed border-outline-variant bg-surface-container-low p-6 text-center transition-colors hover:border-primary hover:bg-primary/5">
+        <label className="relative flex cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed border-outline-variant bg-surface-container-low p-6 text-center transition-colors hover:border-primary hover:bg-primary/5 has-[:focus-visible]:border-primary has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-primary/40">
           {preview ? (
             <img src={preview} alt="" className="max-h-56 rounded-lg object-contain" />
           ) : (
@@ -451,8 +497,15 @@ export default function ReportForm() {
               Fă o poză sau alege una
             </span>
           )}
-          {/* no capture attribute, so phones offer both the camera and the gallery */}
-          <input type="file" accept="image/*" className="hidden" onChange={onPhoto} />
+          {/* no capture attribute, so phones offer both the camera and the gallery. sr-only and not
+              hidden, because a hidden input can't be reached with the keyboard */}
+          <input
+            type="file"
+            accept="image/*"
+            aria-label={photo ? "Schimbă poza" : "Fă o poză sau alege una"}
+            className="sr-only"
+            onChange={onPhoto}
+          />
         </label>
         {photoError && (
           <p role="alert" className="mt-2 font-body-sm text-body-sm text-error">
@@ -507,13 +560,16 @@ export default function ReportForm() {
       </div>
 
       <div>
-        <p className="mb-2 font-label-lg text-label-lg text-on-surface">Categorie</p>
-        <div className="flex flex-wrap gap-2">
+        <p id="category" className="mb-2 font-label-lg text-label-lg text-on-surface">
+          Categorie
+        </p>
+        <div role="group" aria-labelledby="category" className="flex flex-wrap gap-2">
           {categories.map((c) => (
             <button
               type="button"
               key={c}
               onClick={() => setCategory(c)}
+              aria-pressed={category === c}
               className={
                 "rounded-full border px-3 py-1.5 font-label-lg text-label-lg transition-colors " +
                 (category === c
@@ -528,14 +584,17 @@ export default function ReportForm() {
       </div>
 
       <div>
-        <label className="mb-1.5 block font-label-lg text-label-lg text-on-surface">Descriere</label>
+        <label htmlFor="description" className="mb-1.5 block font-label-lg text-label-lg text-on-surface">
+          Descriere
+        </label>
         <textarea
+          id="description"
           value={description}
           onChange={(e) => setDescription(e.target.value)}
           rows={3}
           maxLength={1000}
           placeholder="Ce ai observat?"
-          className={inputClass}
+          className={`${inputClass} min-h-24 py-3`}
         />
       </div>
 
