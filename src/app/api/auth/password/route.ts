@@ -4,7 +4,7 @@ import { sameOrigin } from "@/server/security/csrf";
 import { clientInfo } from "@/server/http/request";
 import { fail, json, tooMany } from "@/server/http/responses";
 import { requireStaffApi } from "@/features/staff/dal";
-import { clearLimit, release, reserve, rules } from "@/server/security/rate-limit";
+import { clearLimit, recordFailure, release, reserve, rules } from "@/server/security/rate-limit";
 import { hashPassword, normalizePassword, validateNewPassword, verifyPassword } from "@/server/security/password";
 import { changePassword, findStaffById } from "@/features/staff/accounts";
 import { replaceAllSessions } from "@/features/staff/session";
@@ -33,11 +33,12 @@ async function handlePost(req: Request) {
   const limit = await reserve(rules.password, limitKey);
   if (limit.blocked) return tooMany(limit.retryAfter);
 
-  const user = await findStaffById(auth.user.id);
-  if (!user || !(await verifyPassword(user.password_hash, current))) {
+  const wrongPassword = async () => {
     await audit({ actorId: auth.user.id, action: "auth.password.changed", status: "failure", client });
     return fail(400, "Parola actuală e greșită.");
-  }
+  };
+  const user = await findStaffById(auth.user.id);
+  if (!user || !(await verifyPassword(user.password_hash, current))) return wrongPassword();
   await release(rules.password, limitKey);
   if (normalizePassword(current) === normalizePassword(password)) {
     return fail(400, "Parola nouă trebuie să fie diferită de cea actuală.");
@@ -51,11 +52,15 @@ async function handlePost(req: Request) {
   // error in between answered "try again" although the password was already the new one.
   const hash = await hashPassword(password);
   const giveCookie = await sql.begin(async (tx) => {
-    await changePassword(tx, user.id, hash);
+    if (!(await changePassword(tx, user.id, user.password_hash, hash))) return null;
     await clearLimit(rules.password, limitKey, tx);
     await audit({ actorId: user.id, action: "auth.password.changed", status: "success", client }, tx);
     return replaceAllSessions(tx, user.id, client, auth.session.expiresAt);
   });
+  if (!giveCookie) {
+    await recordFailure(rules.password, limitKey);
+    return wrongPassword();
+  }
   await giveCookie();
 
   return json({ next: "/dashboard" });

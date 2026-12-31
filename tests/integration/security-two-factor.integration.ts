@@ -1,7 +1,7 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  PASSWORD, call, loadCrypto, loadOwner, loadTokens, newCitizen, newCitizenSession, newStaff, newStaffSession, refusing,
+  PASSWORD, call, loadCrypto, loadOwner, loadTokens, newCitizen, newCitizenSession, newStaff, newStaffSession, refusing, whileSaving,
 } from "./security-helpers";
 
 const loadTotp = () => import("../../src/server/security/totp");
@@ -116,6 +116,69 @@ for (const kind of ["staff", "citizen"] as const) {
   });
 }
 
+// A step started with the old password or the old rights must not become a session after the change.
+test("the step between password and code ends when the account changes", async () => {
+  const { default: sql } = await loadOwner();
+  const { createResetLink, findToken, redeemReset } = await import("../../src/features/staff/accounts");
+  const { createPasswordReset, findPasswordReset, redeemPasswordReset } = await import("../../src/features/citizens/accounts");
+  const admin = await newStaff("admin");
+  const { cookie: adminCookie } = await newStaffSession(admin.id);
+  const act = async (id: string, body: object) =>
+    assert.equal((await call(`/api/admin/staff/${id}`, { body, cookie: adminCookie })).status, 200);
+
+  type Change = (user: { id: string; email: string }) => Promise<unknown>;
+  const changes: [string, Kind, Change][] = [
+    ["citizen reset", "citizen", async (user) => redeemPasswordReset((await findPasswordReset(await createPasswordReset(user.id)))!, "hash")],
+    ["staff reset", "staff", async (user) => {
+      const link = await findToken(await createResetLink(user.id, user.email, admin.id), "password_reset");
+      return redeemReset(link!.id, user.id, "hash");
+    }],
+    ["staff password change", "staff", async (user) => {
+      const { cookie, hash } = await newStaffSession(user.id);
+      const res = await call("/api/auth/password", { body: { current: PASSWORD, password: `parola noua ${hash.slice(0, 24)}` }, cookie });
+      assert.equal(res.status, 200, res.text);
+    }],
+    ["turned off and on again", "staff", async (user) => {
+      await act(user.id, { action: "deactivate" });
+      await act(user.id, { action: "reactivate" });
+    }],
+    ["must change the password", "staff", (user) => act(user.id, { action: "force_reset" })],
+    ["other role", "staff", (user) => act(user.id, { action: "role", role: "admin" })],
+    ["two-step sign in taken off", "staff", (user) => act(user.id, { action: "reset_2fa" })],
+  ];
+  for (const [name, kind, change] of changes) {
+    const user = await withTwoFactor(kind);
+    const { cookie } = await passwordStep(kind, user.email);
+    await change(user);
+    assert.equal((await sql`select id from login_challenges where user_id = ${user.id}`).length, 0, name);
+    const res = await sendCode(kind, cookie, await user.code());
+    assert.deepEqual([res.status, res.data.restart, opensSession(res.headers)], [401, true, false], name);
+  }
+});
+
+for (const kind of ["staff", "citizen"] as const) {
+  test(`${kind}: a sign in while two-step sign in is being turned on is asked for the code too`, async () => {
+    const { default: sql } = await loadOwner();
+    const { decryptText } = await loadCrypto();
+    const { hotp, timeStep } = await loadTotp();
+    const user = kind === "staff" ? await newStaff("operator", PASSWORD) : await newCitizen(PASSWORD);
+    const { cookie } = await (kind === "staff" ? newStaffSession : newCitizenSession)(user.id);
+    const base = kind === "staff" ? "/api/auth/2fa" : "/api/citizen/2fa";
+    assert.equal((await call(`${base}/setup`, { body: { password: PASSWORD }, cookie })).status, 200);
+    const [{ totp_secret }] = await sql`select totp_secret from ${sql(TABLES[kind])} where id = ${user.id}`;
+    const code = hotp(Buffer.from(decryptText(totp_secret, `${kind}:${user.id}:totp`), "hex"), timeStep());
+
+    const [on, res] = await whileSaving(
+      TABLES[kind],
+      user.id,
+      () => call(`${base}/confirm`, { body: { code }, cookie }),
+      () => call(PATHS[kind], { body: { email: user.email, password: PASSWORD } })
+    );
+    assert.equal(on.status, 200, on.text);
+    assert.deepEqual([res.status, res.data.twoFactor, opensSession(res.headers)], [200, true, false], res.text);
+  });
+}
+
 // Every change below is stopped on the way by the database. Nothing may be half done after it.
 for (const kind of ["staff", "citizen"] as const) {
   const sessions = `${kind}_sessions`;
@@ -135,7 +198,7 @@ for (const kind of ["staff", "citizen"] as const) {
     const { hashRecoveryCode, newRecoveryCodes } = await import("../../src/server/security/recovery-codes");
     const user = await withTwoFactor(kind);
     const [backup] = newRecoveryCodes();
-    await sql`update ${sql(TABLES[kind])} set recovery_codes = ${sql.array([hashRecoveryCode(backup)])} where id = ${user.id}`;
+    await sql`update ${sql(TABLES[kind])} set recovery_codes = ${[hashRecoveryCode(backup)]}::text[] where id = ${user.id}`;
     return { ...user, backup };
   };
 

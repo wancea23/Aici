@@ -1,11 +1,12 @@
 import { z } from "zod";
+import sql from "@/server/db/owner";
 import { sameOrigin } from "@/server/security/csrf";
 import { fail, json } from "@/server/http/responses";
 import { openLogin } from "@/server/security/login-limit";
 import { burnPasswordCheck, hashPassword, needsRehash, verifyPassword } from "@/server/security/password";
 import { auditCitizen, findCitizenByEmail, findPendingSignup, rehashCitizenPassword } from "@/features/citizens/accounts";
-import { startCitizenSession } from "@/features/citizens/session";
-import { startLoginChallenge } from "@/features/two-factor/challenge";
+import { openCitizenSession } from "@/features/citizens/session";
+import { openLoginChallenge } from "@/features/two-factor/challenge";
 import { safeNext } from "@/server/http/redirect";
 import { emailIndex } from "@/server/security/crypto";
 import { safeRoute } from "@/server/http/safe-route";
@@ -43,27 +44,43 @@ async function handlePost(req: Request) {
     return fail(403, "Nu ai confirmat încă emailul. Deschide linkul primit sau înregistrează-te din nou ca să primești altul.");
   }
 
-  if (!ok || !user) {
-    await auditCitizen("citizen.login", "failure", user?.id, {
-      reason: !user ? "unknown_email" : !user.password_hash ? "oauth_only" : "wrong_password",
-    });
+  const refuse = async (reason: string) => {
+    await auditCitizen("citizen.login", "failure", user?.id, { reason });
     return fail(401, "Email sau parolă greșită.", { challenge: attempt.challengeNext });
-  }
+  };
+  if (!ok || !user) return refuse(!user ? "unknown_email" : !user.password_hash ? "oauth_only" : "wrong_password");
 
+  // Slow like the check above, so it comes before the transaction.
+  const freshHash = user.password_hash && needsRehash(user.password_hash) ? await hashPassword(password) : null;
+
+  // Checking a password takes a moment, and in that moment it can be reset or two-step sign in
+  // turned on. So the account is looked at again and stays locked until the session is saved.
+  // A change that was first makes this a wrong password, and one that comes after has to wait,
+  // sees the new session and ends it too.
+  const opened = await sql.begin(async (tx) => {
+    const [account] = await tx<{ two_factor: boolean }[]>`
+      select totp_enabled_at is not null as two_factor from citizen_users
+      where id = ${user.id} and password_hash = ${user.password_hash}
+      for update
+    `;
+    if (!account) return null;
+    if (freshHash) await rehashCitizenPassword(user.id, freshHash, tx);
+    const giveCookie = await (account.two_factor
+      ? openLoginChallenge("citizen", user.id, tx)
+      : openCitizenSession(user.id, tx));
+    return { ...account, giveCookie };
+  });
+  if (!opened) return refuse("changed_meanwhile");
   await attempt.passed();
-  if (user.password_hash && needsRehash(user.password_hash)) {
-    await rehashCitizenPassword(user.id, await hashPassword(password));
-  }
+  await opened.giveCookie();
 
   // With two-step sign in on, the right password only opens the second step: the form asks
   // for the code from the app, which goes to /api/citizen/login/code.
-  if (user.two_factor) {
-    await startLoginChallenge("citizen", user.id);
+  if (opened.two_factor) {
     await auditCitizen("citizen.login_password", "success", user.id);
     return json({ twoFactor: true });
   }
 
-  await startCitizenSession(user.id);
   await auditCitizen("citizen.login", "success", user.id);
   return json({ next: safeNext(parsed.data.next, "/") });
 }

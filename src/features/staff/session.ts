@@ -76,15 +76,17 @@ export async function openSession(userId: string, client: ClientInfo, db = sql) 
   return insertSession(db, userId, client);
 }
 
-export async function startSession(userId: string, client: ClientInfo) {
-  const giveCookie = await openSession(userId, client);
-  await giveCookie();
+// Every device is signed out, and so is a sign in that only waits for its 2FA code: that one was
+// started with the password or the rights from before. Part of the transaction that changes them.
+export async function endAllStaffSessions(tx: typeof sql, userId: string) {
+  await tx`delete from staff_sessions where user_id = ${userId}`;
+  await tx`delete from login_challenges where account_type = 'staff' and user_id = ${userId}`;
 }
 
 // After a password change: every other device is signed out and this one gets a fresh
 // token, without stretching the 12 hour limit. Part of the transaction that saves the password.
 export async function replaceAllSessions(tx: typeof sql, userId: string, client: ClientInfo, keepExpiresAt: Date) {
-  await tx`delete from staff_sessions where user_id = ${userId}`;
+  await endAllStaffSessions(tx, userId);
   return insertSession(tx, userId, client, keepExpiresAt);
 }
 

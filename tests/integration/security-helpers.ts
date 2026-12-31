@@ -105,6 +105,46 @@ export async function refusing(what: string, when: string, run: () => Promise<vo
   }
 }
 
+// Two requests at the same moment, in the worst order every time: change() has done all its work on
+// one account row but is not saved yet, so nobody else sees it. Then meanwhile() is sent, and as
+// soon as it has answered or has to wait for that row, both go on. Gives back both answers.
+export async function whileSaving<A, B>(table: string, id: string, change: () => Promise<A>, meanwhile: () => Promise<B>) {
+  const { default: sql } = await loadOwner();
+  const waitFor = async (count: number, enough = () => false) => {
+    for (let i = 0; i < 1000 && !enough(); i++) {
+      const [row] = await sql`
+        select count(*)::int as waiting from pg_stat_activity
+        where datname = current_database() and wait_event_type = 'Lock'
+      `;
+      if (row.waiting >= count) return;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    if (!enough()) throw new Error("the change never reached the point where it is saved");
+  };
+
+  // runs at the commit of change() and stops there as long as the test holds the lock
+  await sql.unsafe(`
+    create or replace function test_wait() returns trigger language plpgsql as
+      $$ begin perform pg_advisory_xact_lock(1); return null; end $$;
+    create constraint trigger test_wait after update on ${table} initially deferred
+      for each row when (old.id = '${id}') execute function test_wait();
+  `);
+  try {
+    const sent = await sql.begin(async (tx) => {
+      await tx`select pg_advisory_xact_lock(1)`;
+      const first = change();
+      await waitFor(1);
+      let answered = false;
+      const second = meanwhile().finally(() => { answered = true; });
+      await waitFor(2, () => answered);
+      return { first, second };
+    });
+    return [await sent.first, await sent.second] as const;
+  } finally {
+    await sql`drop function test_wait cascade`;
+  }
+}
+
 type Options = { method?: string; body?: unknown; cookie?: string; ip?: string; headers?: Record<string, string> };
 
 // Like the site's own pages do it: same Origin, JSON body. Redirects are not followed.

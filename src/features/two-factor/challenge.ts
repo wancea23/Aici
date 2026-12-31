@@ -21,14 +21,21 @@ async function setCookie(kind: AccountKind, value: string, maxAge: number) {
   });
 }
 
-export async function startLoginChallenge(kind: AccountKind, userId: string) {
+// Saves the step and returns what gives the browser its cookie. Inside a transaction (db) that has
+// to wait for the commit.
+export async function openLoginChallenge(kind: AccountKind, userId: string, db = sql) {
   const { token, hash } = newToken();
-  await sql`delete from login_challenges where expires_at <= now()`;
-  await sql`
+  await db`delete from login_challenges where expires_at <= now()`;
+  await db`
     insert into login_challenges (token_hash, account_type, user_id, expires_at)
     values (${hash}, ${kind}, ${userId}, now() + ${CHALLENGE_SEC}::int * interval '1 second')
   `;
-  await setCookie(kind, token, CHALLENGE_SEC);
+  return () => setCookie(kind, token, CHALLENGE_SEC);
+}
+
+export async function startLoginChallenge(kind: AccountKind, userId: string) {
+  const giveCookie = await openLoginChallenge(kind, userId);
+  await giveCookie();
 }
 
 export async function currentLoginChallenge(kind: AccountKind): Promise<{ id: string; userId: string } | null> {

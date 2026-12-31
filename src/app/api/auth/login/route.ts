@@ -6,8 +6,8 @@ import { fail, json } from "@/server/http/responses";
 import { openLogin } from "@/server/security/login-limit";
 import { burnPasswordCheck, hashPassword, needsRehash, verifyPassword } from "@/server/security/password";
 import { findStaffByEmail } from "@/features/staff/accounts";
-import { startSession } from "@/features/staff/session";
-import { startLoginChallenge } from "@/features/two-factor/challenge";
+import { openSession } from "@/features/staff/session";
+import { openLoginChallenge } from "@/features/two-factor/challenge";
 import { audit } from "@/server/security/audit";
 import { sha256 } from "@/server/security/tokens";
 import { safeNext } from "@/server/http/redirect";
@@ -40,28 +40,48 @@ async function handlePost(req: Request) {
       ? await verifyPassword(user.password_hash, password)
       : await burnPasswordCheck(password);
 
-  if (!user || !ok) {
+  const refuse = async (reason: string) => {
     await audit({
       action: "auth.login",
       status: "failure",
       targetType: user ? "staff_user" : undefined,
       targetId: user?.id,
       client,
-      details: { reason: !user ? "unknown_email" : user.is_active ? "wrong_password" : "inactive" },
+      details: { reason },
     });
     return fail(401, "Email sau parolă greșită.", { challenge: attempt.challengeNext });
-  }
+  };
+  if (!user || !ok) return refuse(!user ? "unknown_email" : user.is_active ? "wrong_password" : "inactive");
 
+  // Slow like the check above, so it comes before the transaction.
+  const freshHash = needsRehash(user.password_hash) ? await hashPassword(password) : null;
+
+  // Checking a password takes a moment, and in that moment it can be reset, the account turned off
+  // or two-step sign in turned on. So the account is looked at again and stays locked until the
+  // session is saved. A change that was first makes this a wrong password, and one that comes
+  // after has to wait, sees the new session and ends it too.
+  const opened = await sql.begin(async (tx) => {
+    const [account] = await tx<{ two_factor: boolean; force_password_reset: boolean }[]>`
+      select totp_enabled_at is not null as two_factor, force_password_reset from staff_users
+      where id = ${user.id} and password_hash = ${user.password_hash} and is_active
+      for update
+    `;
+    if (!account) return null;
+    if (freshHash) {
+      await tx`update staff_users set password_hash = ${freshHash}, updated_at = now() where id = ${user.id}`;
+    }
+    const giveCookie = await (account.two_factor
+      ? openLoginChallenge("staff", user.id, tx)
+      : openSession(user.id, client, tx));
+    return { ...account, giveCookie };
+  });
+  if (!opened) return refuse("changed_meanwhile");
   await attempt.passed();
-  if (needsRehash(user.password_hash)) {
-    const fresh = await hashPassword(password);
-    await sql`update staff_users set password_hash = ${fresh}, updated_at = now() where id = ${user.id}`;
-  }
+  await opened.giveCookie();
 
   // With two-step sign in on, the right password only opens the second step: the form asks
   // for the code from the app, which goes to /api/auth/login/code.
-  if (user.two_factor) {
-    await startLoginChallenge("staff", user.id);
+  if (opened.two_factor) {
     await audit({
       actorId: user.id,
       action: "auth.login_password",
@@ -73,7 +93,6 @@ async function handlePost(req: Request) {
     return json({ twoFactor: true });
   }
 
-  await startSession(user.id, client);
   await audit({
     actorId: user.id,
     action: "auth.login",
@@ -83,7 +102,7 @@ async function handlePost(req: Request) {
     client,
   });
 
-  return json({ next: user.force_password_reset ? "/account/password" : safeNext(parsed.data.next) });
+  return json({ next: opened.force_password_reset ? "/account/password" : safeNext(parsed.data.next) });
 }
 
 export const POST = safeRoute(handlePost);

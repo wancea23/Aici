@@ -1,7 +1,9 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
+import { createHmac } from "node:crypto";
+import { hash } from "@node-rs/argon2";
 import {
-  BASE_URL, PASSWORD, call, citizenCookie, loadOwner, loadTokens, newCitizen, newCitizenSession, newStaff, newStaffSession, refusing, staffCookie, testIp,
+  BASE_URL, PASSWORD, call, citizenCookie, loadCrypto, loadOwner, loadTokens, newCitizen, newCitizenSession, newStaff, newStaffSession, refusing, staffCookie, testIp, whileSaving,
 } from "./security-helpers";
 
 after(async () => {
@@ -148,6 +150,99 @@ test("a staff password change that fails on the way changes nothing, and works t
   assert.equal(again.status, 200, again.text);
   const lines = await sql`select id from staff_audit_log where actor_id = ${user.id} and action = 'auth.password.changed' and status = 'success'`;
   assert.equal(lines.length, 1, "one change, one line in the log");
+});
+
+// The password is right when it is checked, but the account changes before the session is saved.
+const loadStaff = () => import("../../src/features/staff/accounts");
+const loadCitizens = () => import("../../src/features/citizens/accounts");
+type Kind = "staff" | "citizen";
+const LOGIN = { staff: "/api/auth/login", citizen: "/api/citizen/login" };
+const newUser = (kind: Kind) => (kind === "staff" ? newStaff("operator", PASSWORD) : newCitizen(PASSWORD));
+const login = (kind: Kind, email: string, password = PASSWORD) => call(LOGIN[kind], { body: { email, password } });
+
+// A reset link that was already opened, ready to save the new password.
+async function openReset(kind: Kind, user: { id: string; email: string }) {
+  if (kind === "citizen") {
+    const { createPasswordReset, findPasswordReset, redeemPasswordReset } = await loadCitizens();
+    const reset = await findPasswordReset(await createPasswordReset(user.id));
+    return () => redeemPasswordReset(reset!, "hash-after-reset");
+  }
+  const { createResetLink, findToken, redeemReset } = await loadStaff();
+  const link = await findToken(await createResetLink(user.id, user.email, (await newStaff("admin")).id), "password_reset");
+  return () => redeemReset(link!.id, user.id, "hash-after-reset");
+}
+
+// Sessions and sign ins waiting for a code.
+async function openDoors(kind: Kind, id: string) {
+  const { default: sql } = await loadOwner();
+  const rows = await sql`
+    select 1 from ${sql(`${kind}_sessions`)} where user_id = ${id}
+    union all select 1 from login_challenges where account_type = ${kind} and user_id = ${id}
+  `;
+  return rows.length;
+}
+
+for (const kind of ["staff", "citizen"] as const) {
+  test(`${kind}: the old password opens nothing while a reset is being saved`, async () => {
+    const { default: sql } = await loadOwner();
+    const { emailIndex } = await loadCrypto();
+    const { sha256 } = await loadTokens();
+    const wrong = await login(kind, (await newUser(kind)).email, "gresita");
+    // what an earlier version with weaker settings saved, a sign in replaces it with a new hash
+    const pepper = Buffer.from(process.env.STAFF_PASSWORD_PEPPER!, "hex");
+    const olderHash = await hash(createHmac("sha256", pepper).update(PASSWORD.normalize("NFKC")).digest("base64"), {
+      algorithm: 2, memoryCost: 8192, timeCost: 2, parallelism: 1,
+    });
+
+    for (const variant of ["password only", "two-step sign in", "older hash"]) {
+      const user = await newUser(kind);
+      const table = `${kind}_users`;
+      if (variant === "two-step sign in") await sql`update ${sql(table)} set totp_enabled_at = now(), totp_secret = 'x' where id = ${user.id}`;
+      if (variant === "older hash") await sql`update ${sql(table)} set password_hash = ${olderHash} where id = ${user.id}`;
+
+      const [saved, res] = await whileSaving(table, user.id, await openReset(kind, user), () => login(kind, user.email));
+      assert.equal(saved, true, variant);
+      assert.equal(await openDoors(kind, user.id), 0, `${variant}: nothing opened with the old password outlives the reset`);
+      const [{ password_hash }] = await sql`select password_hash from ${sql(table)} where id = ${user.id}`;
+      assert.equal(password_hash, "hash-after-reset", `${variant}: the new password stays`);
+
+      // and it looks like any other wrong password, also to the limit
+      assert.deepEqual([res.status, res.text, res.headers.getSetCookie()], [401, wrong.text, []], variant);
+      const key = kind === "staff" ? sha256(user.email) : emailIndex(user.email);
+      const counted = await sql`select attempts from staff_rate_limits where rate_key like ${`%${key}`}`;
+      assert.deepEqual(counted.map((row) => row.attempts), [1, 1], `${variant}: for the account and for the address`);
+    }
+
+    // an older hash that nobody changes meanwhile is still replaced, and the password works on
+    const user = await newUser(kind);
+    await sql`update ${sql(`${kind}_users`)} set password_hash = ${olderHash} where id = ${user.id}`;
+    assert.equal((await login(kind, user.email)).status, 200);
+    const [{ password_hash }] = await sql`select password_hash from ${sql(`${kind}_users`)} where id = ${user.id}`;
+    assert.match(password_hash, /m=19456,/);
+    assert.equal((await login(kind, user.email)).status, 200);
+  });
+}
+
+test("a sign in while the account is turned off leaves nothing open for when it is turned on again", async () => {
+  const { applyStaffAction } = await loadStaff();
+  const user = await newUser("staff");
+  const [, res] = await whileSaving("staff_users", user.id, () => applyStaffAction(user.id, "deactivate"), () => login("staff", user.email));
+  assert.deepEqual([res.status, res.headers.getSetCookie()], [401, []]);
+  await applyStaffAction(user.id, "reactivate");
+  assert.equal(await openDoors("staff", user.id), 0);
+});
+
+test("a staff password change with the old password can't replace a reset that is being saved", async () => {
+  const { default: sql } = await loadOwner();
+  const user = await newUser("staff");
+  const { cookie, hash: seed } = await newStaffSession(user.id);
+  const [saved, res] = await whileSaving("staff_users", user.id, await openReset("staff", user), () =>
+    call("/api/auth/password", { body: { current: PASSWORD, password: `parola noua ${seed.slice(0, 24)}` }, cookie }));
+  assert.equal(saved, true);
+  assert.deepEqual([res.status, res.headers.getSetCookie()], [400, []], res.text);
+  const [{ password_hash }] = await sql`select password_hash from staff_users where id = ${user.id}`;
+  assert.equal(password_hash, "hash-after-reset");
+  assert.equal(await openDoors("staff", user.id), 0);
 });
 
 test("after signing in the visitor stays on this site", async () => {
