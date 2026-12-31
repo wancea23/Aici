@@ -3,12 +3,13 @@ import { randomUUID } from "node:crypto";
 import { cookies } from "next/headers";
 import type { Sql } from "postgres";
 import sql from "@/server/db/owner";
-import { OAUTH_LINK_COOKIE, OAUTH_STATE_COOKIE } from "@/server/security/cookie";
+import { CITIZEN_COOKIE, OAUTH_LINK_COOKIE, OAUTH_STATE_COOKIE } from "@/server/security/cookie";
 import { decryptText, emailIndex, encryptText } from "@/server/security/crypto";
 import { newToken, sha256 } from "@/server/security/tokens";
 import { createPkce, type OAuthProvider } from "@/features/oauth/providers";
 import { canUnlinkProvider, maskEmail } from "@/features/oauth/decision";
-import { endCitizenSession, startCitizenSession } from "@/features/citizens/session";
+import { openCitizenSession } from "@/features/citizens/session";
+import { openLoginChallenge } from "@/features/two-factor/challenge";
 
 const STATE_TTL_SEC = 10 * 60;
 const LINK_TTL_SEC = 10 * 60;
@@ -177,6 +178,16 @@ export async function clearPendingLink() {
   await setEphemeralCookie(OAUTH_LINK_COOKIE, "", 0);
 }
 
+// First in every transaction that connects a login or opens an account through one. A password
+// reset, a disconnect and turning on two-step sign in lock the same row: one that is just being
+// saved is waited for and seen here, one that comes later waits and ends what was made here.
+async function lockAccount(tx: Sql, userId: string) {
+  const [account] = await tx<{ two_factor: boolean }[]>`
+    select totp_enabled_at is not null as two_factor from citizen_users where id = ${userId} for share
+  `;
+  return account;
+}
+
 // Insert first and ask why it was refused after. With a look before the insert, two requests at the
 // same moment both saw nothing, and the second one ended in a server error.
 async function addIdentity(
@@ -200,9 +211,11 @@ async function addIdentity(
 }
 
 export async function completePendingLink(
-  linkId: string
+  linkId: string,
+  userId: string
 ): Promise<"linked" | "expired" | "linked_to_other" | "provider_already_bound"> {
   const outcome = await sql.begin(async (tx) => {
+    await lockAccount(tx, userId);
     const [pending] = await tx<{ user_id: string; provider: OAuthProvider; provider_user_hash: string }[]>`
       delete from oauth_pending_links
       where id = ${linkId} and expires_at > now()
@@ -222,38 +235,41 @@ export async function completePendingLink(
   return outcome;
 }
 
-// Opens a session through a connected login, false when that login was disconnected meanwhile. A
-// password reset or a disconnect at the same moment can't see a session that is just being opened,
-// so this waits for it to finish (both lock the account row), looks again and closes the session.
+// Opens an account through a connected login: "session", or "code" when two-step sign in is on and
+// the code was not checked yet (codeDone). Null when that login was disconnected meanwhile. The
+// browser gets its cookie last, so an error on the way leaves it with nothing.
 export async function startSocialSession(
   userId: string,
   provider: OAuthProvider,
-  providerUserHash: string
-): Promise<boolean> {
-  await startCitizenSession(userId);
-  const connected = await sql.begin(async (tx) => {
-    await tx`select 1 from citizen_users where id = ${userId} for share`;
-    const [row] = await tx`
+  providerUserHash: string,
+  codeDone = false
+): Promise<"session" | "code" | null> {
+  const opened = await sql.begin(async (tx) => {
+    const account = await lockAccount(tx, userId);
+    const [login] = await tx`
       select 1 from citizen_identities
       where user_id = ${userId} and provider = ${provider} and provider_user_hash = ${providerUserHash}
     `;
-    return Boolean(row);
+    if (!account || !login) return null;
+    if (account.two_factor && !codeDone) {
+      return { step: "code" as const, giveCookie: await openLoginChallenge("citizen", userId, tx) };
+    }
+    return { step: "session" as const, giveCookie: await openCitizenSession(userId, tx) };
   });
-  if (!connected) await endCitizenSession();
-  return connected;
+  if (!opened) return null;
+  await opened.giveCookie();
+  return opened.step;
 }
 
 export async function findIdentityUser(
   provider: OAuthProvider,
   providerUserHash: string
-): Promise<{ id: string; twoFactor: boolean } | null> {
-  const [row] = await sql<{ id: string; two_factor: boolean }[]>`
-    select u.id, u.totp_enabled_at is not null as two_factor
-    from citizen_identities i
-    join citizen_users u on u.id = i.user_id
-    where i.provider = ${provider} and i.provider_user_hash = ${providerUserHash}
+): Promise<{ id: string } | null> {
+  const [row] = await sql<{ id: string }[]>`
+    select user_id as id from citizen_identities
+    where provider = ${provider} and provider_user_hash = ${providerUserHash}
   `;
-  return row ? { id: row.id, twoFactor: row.two_factor } : null;
+  return row ?? null;
 }
 
 export async function findEmailOwnerForOAuth(
@@ -305,8 +321,17 @@ export async function createOAuthCitizen(input: {
   });
 }
 
-export function linkIdentityDirect(input: { userId: string; provider: OAuthProvider; providerUserHash: string }) {
-  return addIdentity(sql, input);
+// From the profile. The password was asked before the trip to the provider, and a reset in between
+// ended the session that asked. So that session has to be there still, looked up after the lock.
+export async function linkIdentityDirect(input: { userId: string; provider: OAuthProvider; providerUserHash: string }) {
+  const token = (await cookies()).get(CITIZEN_COOKIE)?.value ?? "";
+  return sql.begin(async (tx) => {
+    await lockAccount(tx, input.userId);
+    const [session] = await tx`
+      select 1 from citizen_sessions where user_id = ${input.userId} and token_hash = ${sha256(token)}
+    `;
+    return session ? addIdentity(tx, input) : ("session_required" as const);
+  });
 }
 
 export type LinkedIdentity = {

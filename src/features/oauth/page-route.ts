@@ -12,6 +12,9 @@ export function redirectTo(base: string, path: string) {
   });
 }
 
+// Where the code form is, for an account with two-step sign in.
+export const codeStepPath = (next: string) => `/sign-in?step=code&next=${encodeURIComponent(next)}`;
+
 // For the start and the return of a social sign in, the two addresses the browser opens itself.
 // safeRoute answers an unexpected error in JSON, which there is a white page with no way back.
 export function pageRoute(handler: (req: Request, ctx: Context) => Promise<Response>) {

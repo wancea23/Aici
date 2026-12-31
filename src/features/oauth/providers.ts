@@ -294,3 +294,15 @@ async function fetchGitHubProfile(
     emailVerified: email !== null,
   };
 }
+
+const WARN_EVERY_MS = 10 * 60 * 1000;
+let warnedAt = 0;
+
+// Anybody can open the return address without a sign in, so that writes no audit row. But it also
+// happens to everybody when APP_URL is not the address the site is used at, and then the team has to
+// find out. So one line in the server log, at most every 10 minutes, or a stranger could fill it.
+export function warnNoCookie(provider: string) {
+  if (Date.now() - warnedAt < WARN_EVERY_MS) return;
+  warnedAt = Date.now();
+  console.warn(`oauth return from ${provider} without our cookie. If this keeps coming back, check APP_URL.`);
+}

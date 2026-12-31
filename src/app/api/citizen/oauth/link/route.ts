@@ -1,6 +1,7 @@
 import { after } from "next/server";
 import { z } from "zod";
 import { oauthErrorMessage } from "@/features/oauth/decision";
+import { codeStepPath } from "@/features/oauth/page-route";
 import { providerLabels } from "@/features/oauth/providers";
 import { clearPendingLink, completePendingLink, currentPendingLink, startSocialSession } from "@/features/oauth/store";
 import { auditCitizen } from "@/features/citizens/accounts";
@@ -78,7 +79,7 @@ async function handlePost(req: Request) {
 
   await clearLimit(rules.oauthLink, pending.userId);
 
-  const outcome = await completePendingLink(pending.id);
+  const outcome = await completePendingLink(pending.id, pending.userId);
   if (outcome === "expired") {
     return fail(401, "Cererea de conectare a expirat. Începe din nou.", { restart: true });
   }
@@ -90,7 +91,9 @@ async function handlePost(req: Request) {
     return fail(409, oauthErrorMessage(outcome, pending.provider) ?? "Contul nu poate fi conectat.");
   }
 
-  if (!(await startSocialSession(pending.userId, pending.provider, pending.providerUserHash))) {
+  // twoFactor: the code was just checked. Turned on after that, the person still has to give one.
+  const opened = await startSocialSession(pending.userId, pending.provider, pending.providerUserHash, pending.twoFactor);
+  if (!opened) {
     return fail(401, "Cererea de conectare a expirat. Începe din nou.", { restart: true });
   }
   await auditCitizen("citizen.oauth_link", "success", pending.userId, {
@@ -109,7 +112,8 @@ async function handlePost(req: Request) {
     });
   }
 
-  return json({ next: safeNext(pending.nextPath, "/") });
+  const next = safeNext(pending.nextPath, "/");
+  return json({ next: opened === "code" ? codeStepPath(next) : next });
 }
 
 async function handleDelete(req: Request) {

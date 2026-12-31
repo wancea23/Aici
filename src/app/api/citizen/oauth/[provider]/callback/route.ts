@@ -4,10 +4,11 @@ import {
   isOAuthProvider,
   providerConfig,
   providerLabels,
+  warnNoCookie,
   type OAuthProvider,
 } from "@/features/oauth/providers";
 import { decideOAuthLink, decideOAuthLogin, type OAuthErrorCode } from "@/features/oauth/decision";
-import { pageRoute, redirectTo } from "@/features/oauth/page-route";
+import { codeStepPath, pageRoute, redirectTo } from "@/features/oauth/page-route";
 import {
   consumeOAuthState,
   createOAuthCitizen,
@@ -20,7 +21,6 @@ import {
 } from "@/features/oauth/store";
 import { auditCitizen } from "@/features/citizens/accounts";
 import { currentCitizen, startCitizenSession } from "@/features/citizens/session";
-import { startLoginChallenge } from "@/features/two-factor/challenge";
 import { appUrl, canSendMail, oauthLinkMail, sendMail } from "@/server/mail";
 import { safeNext } from "@/server/http/redirect";
 import { limitKey } from "@/server/http/request";
@@ -54,19 +54,19 @@ async function signIn(
   base: string,
   provider: OAuthProvider,
   subjectHash: string,
-  user: { id: string; twoFactor: boolean },
+  userId: string,
   next: string
 ) {
-  if (user.twoFactor) {
-    await startLoginChallenge("citizen", user.id);
-    await auditCitizen("citizen.oauth_login_first_factor", "success", user.id, { provider });
-    return redirectTo(base, `/sign-in?step=code&next=${encodeURIComponent(next)}`);
-  }
-  if (!(await startSocialSession(user.id, provider, subjectHash))) {
-    await auditCitizen("citizen.oauth_login", "failure", user.id, { provider, reason: "disconnected" });
+  const opened = await startSocialSession(userId, provider, subjectHash);
+  if (!opened) {
+    await auditCitizen("citizen.oauth_login", "failure", userId, { provider, reason: "disconnected" });
     return redirectTo(base, errorPath("login", "state_invalid", provider));
   }
-  await auditCitizen("citizen.oauth_login", "success", user.id, { provider });
+  if (opened === "code") {
+    await auditCitizen("citizen.oauth_login_first_factor", "success", userId, { provider });
+    return redirectTo(base, codeStepPath(next));
+  }
+  await auditCitizen("citizen.oauth_login", "success", userId, { provider });
   return redirectTo(base, next);
 }
 
@@ -88,6 +88,7 @@ async function handleGet(req: Request, { params }: { params: Promise<{ provider:
   if (state === "not_started" || state === "invalid") {
     // Anyone can open this address and an audit row can never be deleted. So a visit without our
     // cookie leaves none, and one with a wrong or made up cookie counts like a start.
+    if (state === "not_started") warnNoCookie(provider);
     if (state === "invalid" && !(await hit(rules.oauthStartIp, limitKey(req))).blocked) {
       await auditCitizen("citizen.oauth_callback", "failure", undefined, { provider, reason: "state_invalid" });
     }
@@ -174,7 +175,7 @@ async function handleGet(req: Request, { params }: { params: Promise<{ provider:
       return redirectTo(base, `/profile?oauth_linked=${provider}#setari`);
     }
     await auditCitizen("citizen.oauth_link", "failure", citizen.id, { provider, reason: linked });
-    return redirectTo(base, errorPath("link", linked, provider));
+    return redirectTo(base, errorPath(linked === "session_required" ? "login" : "link", linked, provider));
   }
 
   // Standard sign-in / sign-up flow.
@@ -194,7 +195,7 @@ async function handleGet(req: Request, { params }: { params: Promise<{ provider:
   });
 
   if (decision.action === "sign_in") {
-    return signIn(base, provider, subjectHash, { id: decision.userId, twoFactor: decision.twoFactor }, safeDestination);
+    return signIn(base, provider, subjectHash, decision.userId, safeDestination);
   }
 
   if (decision.action === "create_user") {
@@ -209,7 +210,7 @@ async function handleGet(req: Request, { params }: { params: Promise<{ provider:
     if (created === "exists") {
       // made a moment ago: by the same person in another tab, or with another sign in method
       const winner = await findIdentityUser(provider, subjectHash);
-      if (winner) return signIn(base, provider, subjectHash, winner, safeDestination);
+      if (winner) return signIn(base, provider, subjectHash, winner.id, safeDestination);
       await auditCitizen("citizen.oauth_signup", "failure", undefined, { provider, reason: "race_email_exists" });
       return redirectTo(base, errorPath("login", "other_provider_exists", provider));
     }

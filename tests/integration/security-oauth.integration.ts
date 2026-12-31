@@ -68,6 +68,15 @@ async function beginLink(cookie: string) {
   return { cookie: cookiesOf(res.headers), callback: `/api/citizen/oauth/google/callback?code=${randomUUID()}&state=${state}` };
 }
 
+// A social sign in with the email of an account that has a password: stops at the password step.
+async function toPasswordStep(citizen: { email: string }) {
+  const flow = await begin("", "", newUser({ email: citizen.email }));
+  const res = await finish(flow.callback, flow.cookie);
+  assert.ok(res.location.endsWith("/sign-in/link"), res.location);
+  return res.headers;
+}
+const confirm = (cookie: string, password: string) => call("/api/citizen/oauth/link", { body: { password }, cookie });
+
 test("login CSRF: the attacker's callback link is refused in a browser with a sign in of its own", async () => {
   const attacker = await begin();
   const victim = await begin();
@@ -151,16 +160,12 @@ test("the password step before linking runs out and slows down guesses", async (
   const { default: sql } = await loadOwner();
   const victim = await newCitizen(PASSWORD);
   const conflict = async () => {
-    googleUser = newUser({ email: victim.email });
-    const flow = await begin();
-    const res = await finish(flow.callback, flow.cookie);
-    assert.ok(res.location.endsWith("/sign-in/link"), res.location);
-    const line = res.headers.getSetCookie().find((c) => c.includes("aici_oauth_link=")) ?? "";
+    const headers = await toPasswordStep(victim);
+    const line = headers.getSetCookie().find((c) => c.includes("aici_oauth_link=")) ?? "";
     assert.match(line, /^__Host-/);
     for (const flag of [/httponly/i, /secure/i, /samesite=lax/i]) assert.match(line, flag);
-    return cookiesOf(res.headers);
+    return cookiesOf(headers);
   };
-  const confirm = (cookie: string, password: string) => call("/api/citizen/oauth/link", { body: { password }, cookie });
 
   const late = await conflict();
   await sql`update oauth_pending_links set expires_at = now() - interval '1 second' where user_id = ${victim.id}`;
@@ -171,23 +176,57 @@ test("the password step before linking runs out and slows down guesses", async (
   assert.equal((await confirm(cookie, PASSWORD)).status, 429, "the 4th try has to wait");
 });
 
-// Runs the return from the provider while another request has already written its rows but is not
-// finished: the callback can't see them yet, which is the worst moment there is. The other request
-// finishes as soon as the callback waits for it, or has answered without waiting.
-async function finishDuring(write: (tx: TransactionSql) => Promise<unknown>, flow: { callback: string; cookie: string }, cookie = "") {
+// Looks who waits for a row that somebody else holds, until enough do or done() says stop.
+async function waiting(count: number, done = () => false) {
   const { default: sql } = await loadOwner();
-  let answer!: ReturnType<typeof finish>;
+  for (let i = 0; i < 200 && !done(); i++) {
+    const rows = await sql<{ pid: number }[]>`
+      select pid from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'
+    `;
+    if (rows.length >= count) return rows;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  return [];
+}
+
+// Sends a request while another one has already written its rows but is not finished: the request
+// can't see them yet, which is the worst moment there is. As soon as it waits for the other one, or
+// has answered without waiting, the other one does its last step and is finished.
+async function answerDuring(
+  write: (tx: TransactionSql) => Promise<unknown>,
+  send: () => ReturnType<typeof call>,
+  last: (tx: TransactionSql) => Promise<unknown> = async () => {}
+) {
+  const { default: sql } = await loadOwner();
+  let answer!: ReturnType<typeof call>;
   await sql.begin(async (tx) => {
     await write(tx);
     let answered = false;
-    answer = finish(flow.callback, `${flow.cookie}; ${cookie}`).finally(() => (answered = true));
-    for (let i = 0; i < 100 && !answered; i++) {
-      const [waiting] = await sql`select 1 from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'`;
-      if (waiting) return;
-      await new Promise((resolve) => setTimeout(resolve, 50));
-    }
+    answer = send().finally(() => (answered = true));
+    await waiting(1, () => answered);
+    await last(tx);
   });
   return answer;
+}
+const finishDuring = (write: (tx: TransactionSql) => Promise<unknown>, flow: { callback: string; cookie: string }, cookie = "") =>
+  answerDuring(write, () => finish(flow.callback, `${flow.cookie}; ${cookie}`));
+
+// What redeemPasswordReset does, up to its last step.
+const resetPassword = (id: string) => async (tx: TransactionSql) => {
+  await tx`update citizen_users set password_hash = 'new' where id = ${id}`;
+  await tx`delete from citizen_sessions where user_id = ${id}`;
+  await tx`delete from citizen_identities where user_id = ${id}`;
+  await tx`delete from login_challenges where user_id = ${id}`;
+};
+
+// Everything that gets somebody into the account.
+async function openDoors(id: string) {
+  const { default: sql } = await loadOwner();
+  const rows = await sql`
+    select 'session' as what from citizen_sessions where user_id = ${id}
+    union all select 'code step' from login_challenges where user_id = ${id}
+  `;
+  return rows.map((row) => row.what);
 }
 
 async function identityHash(user: GoogleUser) {
@@ -322,6 +361,24 @@ test("one person finishing twice at the same moment gets one account and is sign
   }
 });
 
+test("finishing twice at the same moment does not skip two-step sign in", async () => {
+  const { default: sql } = await loadOwner();
+  const { emailIndex, encryptText } = await loadCrypto();
+  const id = randomUUID();
+  const user = newUser();
+  const hash = await identityHash(user);
+  const res = await finishDuring(async (tx) => {
+    await tx`
+      insert into citizen_users (id, email_hash, email, totp_enabled_at)
+      values (${id}, ${emailIndex(user.email!)}, ${encryptText(user.email!, `citizen:${id}:email`)}, now())
+    `;
+    await tx`insert into citizen_identities (user_id, provider, provider_user_hash) values (${id}, 'google', ${hash})`;
+  }, await begin("", "", user));
+  assert.ok(res.location.includes("/sign-in?step=code"), res.location);
+  assert.ok(!signedIn(res.headers));
+  assert.equal((await sql`select id from citizen_sessions where user_id = ${id}`).length, 0);
+});
+
 test("one social account connected to two Aici accounts at the same moment goes to the first", async () => {
   const { default: sql } = await loadOwner();
   const first = await newCitizen(PASSWORD);
@@ -340,35 +397,112 @@ test("one social account connected to two Aici accounts at the same moment goes 
   assert.deepEqual(owners.map((o) => o.user_id), [first.id]);
 });
 
-test("an error in the middle of a social sign in ends on a page, not in JSON", async () => {
-  const citizen = await newCitizen();
-  googleUser = newUser();
-  const hash = await identityHash(googleUser);
-  const { default: sql } = await loadOwner();
-  await sql`insert into citizen_identities (user_id, provider, provider_user_hash) values (${citizen.id}, 'google', ${hash})`;
-
-  // the account is deleted while its owner signs in
-  const res = await finishDuring((tx) => tx`delete from citizen_users where id = ${citizen.id}`, await begin());
-  assert.equal(res.status, 302, res.text);
-  assert.ok(res.location.includes("/sign-in?oauth_error=provider_error"), res.location);
-  assert.ok(!signedIn(res.headers));
-});
-
-test("a session opened while the password is reset does not outlive the reset", async () => {
+test("an error in the middle of a social sign in ends on a page, not in JSON, and opens nothing", async () => {
   const { default: sql } = await loadOwner();
   const citizen = await newCitizen(PASSWORD);
   googleUser = newUser();
   await sql`insert into citizen_identities (user_id, provider, provider_user_hash) values (${citizen.id}, 'google', ${await identityHash(googleUser)})`;
 
-  // what redeemPasswordReset does, stopped just before it is finished
-  const res = await finishDuring(async (tx) => {
-    await tx`update citizen_users set password_hash = 'new' where id = ${citizen.id}`;
-    await tx`delete from citizen_sessions where user_id = ${citizen.id}`;
-    await tx`delete from citizen_identities where user_id = ${citizen.id}`;
-  }, await begin());
-  assert.ok(!signedIn(res.headers), res.location);
-  assert.ok(res.location.includes("/sign-in?oauth_error=state_invalid"), res.location);
+  // the sign in waits for a reset, and its connection to the database breaks right there
+  const flow = await begin();
+  const res = await answerDuring(resetPassword(citizen.id), () => finish(flow.callback, flow.cookie), async () => {
+    for (const { pid } of await waiting(1)) await sql`select pg_terminate_backend(${pid})`;
+  });
+  assert.equal(res.status, 302, res.text);
+  assert.ok(res.location.includes("/sign-in?oauth_error=provider_error"), res.location);
+  assert.ok(!signedIn(res.headers), "the check never finished, so the browser must get no session");
   assert.equal((await sql`select id from citizen_sessions where user_id = ${citizen.id}`).length, 0);
+});
+
+test("an account deleted while its owner signs in opens no session", async () => {
+  const { default: sql } = await loadOwner();
+  const citizen = await newCitizen();
+  googleUser = newUser();
+  await sql`insert into citizen_identities (user_id, provider, provider_user_hash) values (${citizen.id}, 'google', ${await identityHash(googleUser)})`;
+  const res = await finishDuring((tx) => tx`delete from citizen_users where id = ${citizen.id}`, await begin());
+  assert.equal(res.status, 302, res.text);
+  assert.ok(res.location.includes("/sign-in?oauth_error="), res.location);
+  assert.ok(!signedIn(res.headers));
+});
+
+test("a session or a step for the code opened while the password is reset does not outlive the reset", async () => {
+  const { default: sql } = await loadOwner();
+  for (const twoFactor of [false, true]) {
+    const citizen = await newCitizen(PASSWORD);
+    if (twoFactor) await sql`update citizen_users set totp_enabled_at = now() where id = ${citizen.id}`;
+    googleUser = newUser();
+    await sql`insert into citizen_identities (user_id, provider, provider_user_hash) values (${citizen.id}, 'google', ${await identityHash(googleUser)})`;
+
+    const res = await finishDuring(resetPassword(citizen.id), await begin());
+    assert.equal(cookiesOf(res.headers), "", res.location);
+    assert.ok(res.location.includes("/sign-in?oauth_error=state_invalid"), res.location);
+    assert.deepEqual(await openDoors(citizen.id), [], `two-step sign in ${twoFactor}`);
+  }
+});
+
+test("two-step sign in turned on during a social sign in is asked for right away", async () => {
+  const { default: sql } = await loadOwner();
+  const turnOn = (id: string) => (tx: TransactionSql) => tx`update citizen_users set totp_enabled_at = now() where id = ${id}`;
+
+  const citizen = await newCitizen(PASSWORD);
+  googleUser = newUser();
+  await sql`insert into citizen_identities (user_id, provider, provider_user_hash) values (${citizen.id}, 'google', ${await identityHash(googleUser)})`;
+  const res = await finishDuring(turnOn(citizen.id), await begin());
+  assert.ok(res.location.includes("/sign-in?step=code"), res.location);
+  assert.deepEqual(await openDoors(citizen.id), ["code step"]);
+
+  // also after the password step, which had no code to ask for when it looked
+  const other = await newCitizen(PASSWORD);
+  const cookie = cookiesOf(await toPasswordStep(other));
+  const answer = await answerDuring(turnOn(other.id), () => confirm(cookie, PASSWORD));
+  assert.equal(answer.data.next, "/sign-in?step=code&next=%2F", answer.text);
+  assert.deepEqual(await openDoors(other.id), ["code step"]);
+});
+
+test("a social account connected while the password is reset does not outlive the reset", async () => {
+  const { default: sql } = await loadOwner();
+  const connected = (id: string) => sql`select provider from citizen_identities where user_id = ${id}`;
+
+  // from the profile, by somebody who has the old password and an open session
+  const citizen = await newCitizen(PASSWORD);
+  const { cookie } = await newCitizenSession(citizen.id);
+  googleUser = newUser();
+  const res = await finishDuring(resetPassword(citizen.id), await beginLink(cookie), cookie);
+  assert.equal((await connected(citizen.id)).length, 0);
+  assert.ok(res.location.includes("/sign-in?oauth_error=session_required"), res.location);
+
+  // and with the old password at the password step
+  const other = await newCitizen(PASSWORD);
+  const step = cookiesOf(await toPasswordStep(other));
+  const answer = await answerDuring(resetPassword(other.id), () => confirm(step, PASSWORD), (tx) =>
+    tx`delete from oauth_pending_links where user_id = ${other.id}`);
+  assert.equal((await connected(other.id)).length, 0);
+  assert.deepEqual(await openDoors(other.id), []);
+  assert.deepEqual([answer.status, answer.data.restart], [401, true], answer.text);
+});
+
+test("a reset right after the password step leaves no session of that step open", async () => {
+  const { default: sql } = await loadOwner();
+  const citizen = await newCitizen(PASSWORD);
+  const cookie = cookiesOf(await toPasswordStep(citizen));
+  let reset!: Promise<unknown>;
+  await answerDuring(
+    (tx) => tx`select id from oauth_pending_links where user_id = ${citizen.id} for update`,
+    () => confirm(cookie, PASSWORD),
+    async () => {
+      // the connection is just being saved. The reset has to wait for it, then comes before the
+      // session: all in one message, so nothing gets in between
+      reset = sql.unsafe(`
+        update citizen_users set password_hash = 'new' where id = '${citizen.id}';
+        delete from citizen_sessions where user_id = '${citizen.id}';
+        delete from citizen_identities where user_id = '${citizen.id}';
+      `).execute();
+      assert.equal((await waiting(2)).length, 2, "the reset waits for the connection that is being saved");
+    }
+  );
+  await reset;
+  assert.deepEqual(await openDoors(citizen.id), []);
+  assert.equal((await sql`select id from citizen_identities where user_id = ${citizen.id}`).length, 0);
 });
 
 test("disconnecting a social account signs the other devices out", async () => {

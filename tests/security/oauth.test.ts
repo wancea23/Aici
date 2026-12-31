@@ -11,6 +11,7 @@ import {
   parseLoopbackTestBase,
   pkceChallenge,
   providerConfig,
+  warnNoCookie,
 } from "../../src/features/oauth/providers";
 import {
   canUnlinkProvider,
@@ -19,6 +20,17 @@ import {
   maskEmail,
   oauthErrorMessage,
 } from "../../src/features/oauth/decision";
+
+test("returns without our cookie leave one line in the server log every 10 minutes, without personal data", (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const warn = t.mock.method(console, "warn", () => {});
+  for (let i = 0; i < 100; i++) warnNoCookie("google");
+  assert.equal(warn.mock.callCount(), 1);
+  assert.equal(warn.mock.calls[0].arguments.join(" "), "oauth return from google without our cookie. If this keeps coming back, check APP_URL.");
+  t.mock.timers.tick(10 * 60 * 1000);
+  for (let i = 0; i < 100; i++) warnNoCookie("google");
+  assert.equal(warn.mock.callCount(), 2);
+});
 
 test("PKCE S256 follows RFC 7636 and facebookAppSecretProof computes HMAC-SHA256 hex", () => {
   const { verifier, challenge } = createPkce();
@@ -160,12 +172,12 @@ test("decideOAuthLogin prevents pre-hijacking and resolves every account conflic
   // 1. Returning linked user signs in even if provider stops returning an email.
   assert.deepEqual(
     decideOAuthLogin({
-      existingIdentityUser: { id: "u1", twoFactor: true },
+      existingIdentityUser: { id: "u1" },
       emailOwner: null,
       email: null,
       emailVerified: false,
     }),
-    { action: "sign_in", userId: "u1", twoFactor: true }
+    { action: "sign_in", userId: "u1" }
   );
 
   // 2. New identity with unverified or missing email is rejected.

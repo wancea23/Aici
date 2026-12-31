@@ -13,7 +13,7 @@ export type OAuthErrorCode =
   | "session_required";
 
 export type OAuthLoginDecision =
-  | { action: "sign_in"; userId: string; twoFactor: boolean }
+  | { action: "sign_in"; userId: string }
   | { action: "create_user" }
   | { action: "require_password_link"; userId: string }
   | { action: "reject"; error: OAuthErrorCode };
@@ -33,17 +33,13 @@ export type OAuthLinkDecision =
 //      the user to sign in with their original method and link the new provider from /profile.
 // 3. Never create a brand-new account without a confirmed email address.
 export function decideOAuthLogin(input: {
-  existingIdentityUser: { id: string; twoFactor: boolean } | null;
+  existingIdentityUser: { id: string } | null;
   emailOwner: { id: string; localAuth: boolean; alreadyHasProvider: boolean } | null;
   email: string | null;
   emailVerified: boolean;
 }): OAuthLoginDecision {
   if (input.existingIdentityUser) {
-    return {
-      action: "sign_in",
-      userId: input.existingIdentityUser.id,
-      twoFactor: input.existingIdentityUser.twoFactor,
-    };
+    return { action: "sign_in", userId: input.existingIdentityUser.id };
   }
 
   if (!input.email || !input.emailVerified) {
