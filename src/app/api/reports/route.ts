@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { withAccess } from "@/server/db/access";
 import { outsideArea, reportInput } from "@/features/reports/validation";
 import { cleanPhoto, looksLikeImage } from "@/features/photos/image";
+import { QueueFull } from "@/features/photos/queue";
 import { photoFingerprint } from "@/features/photos/fingerprint";
 import { MAX_REQUEST_BYTES, MAX_UPLOAD_BYTES } from "@/features/photos/upload-limits";
 import { readBoardView } from "@/features/reports/board";
@@ -98,7 +99,14 @@ async function handlePost(req: NextRequest) {
     return NextResponse.json({ error: "fișierul nu e o imagine validă" }, { status: 400 });
   }
 
-  const clean = await cleanPhoto(raw).catch(() => null);
+  let busy = false;
+  const clean = await cleanPhoto(raw).catch((err) => {
+    busy = err instanceof QueueFull;
+    return null;
+  });
+  if (busy) {
+    return fail(503, "Primim multe poze chiar acum. Mai încearcă peste câteva secunde.", {}, { "Retry-After": "10" });
+  }
   if (!clean) {
     return NextResponse.json({ error: "fișierul nu e o imagine validă" }, { status: 400 });
   }
