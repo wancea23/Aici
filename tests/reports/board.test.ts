@@ -17,6 +17,17 @@ test("the panel's address and what it shows match both ways", () => {
   assert.equal(boardHref({ filter: null, page: 1 }), "/dashboard");
 });
 
+test("the code a citizen gets opens that one report, however it was pasted", () => {
+  const one = { filter: null, page: 1, code: "72d91f04" };
+  for (const code of ["72d91f04", " 72D91F04 ", "#72d91f04"]) {
+    assert.deepEqual(readBoardView({ code, status: "nou", page: "3" }), one, code);
+  }
+  assert.equal(boardHref(one), "/dashboard?code=72d91f04");
+  for (const code of ["", "72d91f0", "72d91f04a", "72d91f0g", "' or 1=1", "72d91f04\n#"]) {
+    assert.deepEqual(readBoardView({ code }), everything, code);
+  }
+});
+
 test("anything odd typed in the address shows the first page of everything", () => {
   assert.deepEqual(readBoardView({}), everything);
   for (const status of ["", "altceva", "NOU", "nou' or 1=1", "constructor"]) {

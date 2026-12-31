@@ -29,7 +29,7 @@ export default function ReportTimeline({
           }
           at={e.at}
           by={e.by}
-          note={e.note}
+          note={e.damaged ? "Mesajul nu poate fi citit, datele lui sunt deteriorate." : e.note}
         />
       ))}
       {events.length === 0 && audience === "citizen" && (

@@ -9,6 +9,7 @@ import { formatCoords, googleMapsUrl, openStreetMapUrl } from "@/features/report
 import ReportTimeline from "@/features/reports/ReportTimeline";
 import { inputClass, labelClass, primaryButton } from "@/ui/themed-styles";
 import { statusLabels, statuses } from "@/features/reports/validation";
+import { reportCode } from "@/features/reports/board";
 import { answerDeadline, deadlineText } from "@/features/reports/deadline";
 import { formatDate, formatDay } from "@/ui/format";
 
@@ -17,7 +18,8 @@ const textareaClass =
   "w-full resize-y rounded-lg border-none bg-surface-container-low px-space-md py-2.5 text-body-md text-on-surface " +
   "placeholder:text-outline outline-none transition-all focus:bg-surface-container-lowest focus:ring-4 focus:ring-primary/10";
 
-// Opens under the picked card in the panel: deadline, exact location, photo proof, history and answer form.
+// Opens under the picked card in the panel: the whole text, photo, deadline, exact location, history
+// and answer form.
 export default function ReportDetails({ report }: { report: Report }) {
   const deadline = answerDeadline(report.created_at, report.status);
   const late = deadline !== null && deadline.daysLeft < 0;
@@ -38,8 +40,28 @@ export default function ReportDetails({ report }: { report: Report }) {
           </div>
         </div>
       )}
-      <ExactLocation lat={report.lat} lng={report.lng} exact={report.exactLocation !== false} />
-      {report.photo && <PhotoProof photo={report.photo} />}
+      <div>
+        <div className="mb-1 flex items-baseline justify-between gap-3">
+          <p className="font-label-md text-label-md uppercase tracking-wider text-on-surface-variant">Descriere</p>
+          <p className="font-mono text-xs text-on-surface-variant">
+            Cod <span className="select-all">{reportCode(report.id)}</span>
+          </p>
+        </div>
+        {report.damaged?.description ? (
+          <p className="font-body-sm text-body-sm text-error">Textul nu poate fi citit, datele lui sunt deteriorate.</p>
+        ) : (
+          <p className="whitespace-pre-line break-words font-body-md text-body-md text-on-surface">
+            {report.description || "Fără descriere."}
+          </p>
+        )}
+      </div>
+      {report.photo && <Photo id={report.id} photo={report.photo} />}
+      <ExactLocation
+        lat={report.lat}
+        lng={report.lng}
+        exact={report.exactLocation !== false}
+        damaged={report.damaged?.location === true}
+      />
       <div>
         <p className="mb-2 font-label-md text-label-md uppercase tracking-wider text-on-surface-variant">Istoric</p>
         <ReportTimeline createdAt={report.created_at} events={report.events} audience="staff" />
@@ -51,7 +73,7 @@ export default function ReportDetails({ report }: { report: Report }) {
 }
 
 // Staff-only exact coordinates decrypted from reports.location, with one-click copy and map links.
-function ExactLocation({ lat, lng, exact }: { lat: number; lng: number; exact: boolean }) {
+function ExactLocation({ lat, lng, exact, damaged }: { lat: number; lng: number; exact: boolean; damaged: boolean }) {
   const [copied, setCopied] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const coords = formatCoords(lat, lng);
@@ -78,8 +100,9 @@ function ExactLocation({ lat, lng, exact }: { lat: number; lng: number; exact: b
       <Icon node={MapPin} className="mt-0.5 h-5 w-5 shrink-0" />
       <div className="min-w-0 flex-1">
         <p className="font-medium">
-          {exact ? "Locație exactă" : "Locație aproximativă (sesizare veche)"}
+          {exact ? "Locație exactă" : damaged ? "Locație aproximativă, cam 100 m" : "Locație aproximativă (sesizare veche)"}
         </p>
+        {damaged && <p className="mt-0.5 text-error">Locația exactă nu poate fi citită, datele ei sunt deteriorate.</p>}
         <p className="mt-0.5 select-all font-mono text-xs text-on-surface-variant">{coords}</p>
         <div className="mt-2 flex flex-wrap items-center gap-2">
           <button
@@ -114,20 +137,42 @@ function ExactLocation({ lat, lng, exact }: { lat: number; lng: number; exact: b
   );
 }
 
-// When the photo reached the server and its fingerprint, to quote if the photo is ever disputed.
-function PhotoProof({ photo }: { photo: NonNullable<Report["photo"]> }) {
+// The photo, opened in full by a click, with when it reached the server and its fingerprint, to quote
+// if the photo is ever disputed.
+function Photo({ id, photo }: { id: string; photo: NonNullable<Report["photo"]> }) {
+  const [failed, setFailed] = useState(false);
   return (
-    <div className="flex items-start gap-3 rounded-lg bg-surface-container-low px-3 py-2.5 font-body-sm text-body-sm text-on-surface">
-      <Icon node={Fingerprint} className="mt-0.5 h-5 w-5 shrink-0" />
-      <div className="min-w-0">
-        <p suppressHydrationWarning>
-          Poza primită de server <span className="font-semibold">{formatDate(photo.receivedAt)}</span>
-        </p>
-        {photo.sha256 ? (
-          <p className="mt-0.5 break-all font-mono text-xs text-on-surface-variant">SHA-256 {photo.sha256}</p>
-        ) : (
-          <p className="mt-0.5 text-xs text-on-surface-variant">Poză mai veche, fără amprentă SHA-256.</p>
-        )}
+    <div className="overflow-hidden rounded-lg bg-surface-container-low font-body-sm text-body-sm text-on-surface">
+      {failed ? (
+        <p className="px-3 pt-2.5 text-error">Poza nu poate fi afișată.</p>
+      ) : (
+        <a
+          href={`/api/media/${id}`}
+          target="_blank"
+          rel="noopener"
+          title="Deschide poza mare"
+          className="block focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary"
+        >
+          <img
+            src={`/api/media/${id}`}
+            alt="Poza sesizării, deschide mare"
+            onError={() => setFailed(true)}
+            className="max-h-60 w-full object-contain"
+          />
+        </a>
+      )}
+      <div className="flex items-start gap-3 px-3 py-2.5">
+        <Icon node={Fingerprint} className="mt-0.5 h-5 w-5 shrink-0" />
+        <div className="min-w-0">
+          <p suppressHydrationWarning>
+            Poza primită de server <span className="font-semibold">{formatDate(photo.receivedAt)}</span>
+          </p>
+          {photo.sha256 ? (
+            <p className="mt-0.5 break-all font-mono text-xs text-on-surface-variant">SHA-256 {photo.sha256}</p>
+          ) : (
+            <p className="mt-0.5 text-xs text-on-surface-variant">Poză mai veche, fără amprentă SHA-256.</p>
+          )}
+        </div>
       </div>
     </div>
   );

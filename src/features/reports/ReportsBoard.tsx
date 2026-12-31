@@ -1,9 +1,10 @@
 "use client";
 
 import dynamic from "next/dynamic";
+import Form from "next/form";
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AlarmClock, ChevronLeft, ChevronRight, Inbox } from "lucide";
+import { AlarmClock, ChevronLeft, ChevronRight, Inbox, Search } from "lucide";
 import Icon from "@/ui/Icon";
 import ReportDetails, { DeadlinePill } from "@/features/reports/ReportDetails";
 import type { Report } from "@/features/reports/queries";
@@ -20,9 +21,11 @@ import {
 import { formatDate, howMany, timeAgo } from "@/ui/format";
 import {
   boardHref,
+  CODE_PATTERN,
   countFor,
   PAGE_SIZE,
   pagesFor,
+  reportCode,
   type BoardFilter,
   type BoardTotals,
   type BoardView,
@@ -81,9 +84,10 @@ export default function ReportsBoard({ reports, totals, view }: Props) {
             Termen depășit
           </FilterPill>
         )}
+        <CodeSearch key={view.code} code={view.code} />
       </nav>
 
-      <div className="grid gap-6 lg:h-[calc(100vh-10.5rem)] lg:min-h-[28rem] lg:grid-cols-5">
+      <div className="grid grid-cols-1 gap-6 lg:h-[calc(100vh-10.5rem)] lg:min-h-[28rem] lg:grid-cols-5">
         <div
           ref={mapBox}
           className="isolate h-80 scroll-mt-32 overflow-hidden lg:scroll-mt-20 rounded-xl border border-outline-variant/60 bg-surface-container-lowest shadow-sm lg:col-span-3 lg:h-full"
@@ -95,7 +99,11 @@ export default function ReportsBoard({ reports, totals, view }: Props) {
           <div className="flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-outline-variant py-12 text-center text-outline lg:col-span-2">
             <Icon node={Inbox} className="h-8 w-8" />
             <p className="font-body-sm text-body-sm text-on-surface-variant">
-              {view.filter ? "Nicio sesizare aici." : "Nicio sesizare încă."}
+              {view.code
+                ? `Nicio sesizare cu codul ${view.code}.`
+                : view.filter
+                  ? "Nicio sesizare aici."
+                  : "Nicio sesizare încă."}
             </p>
           </div>
         ) : (
@@ -145,9 +153,10 @@ export default function ReportsBoard({ reports, totals, view }: Props) {
                           {howMany(r.members.length + 1, "sesizări")}
                         </span>
                       )}
+                      <span className="px-1 py-0.5 font-mono text-xs text-on-surface-variant">{reportCode(r.id)}</span>
                     </span>
                     {r.description && (
-                      <span className="mt-1 line-clamp-1 font-body-sm text-body-sm leading-snug text-on-surface-variant">
+                      <span className="mt-1 line-clamp-1 break-words font-body-sm text-body-sm leading-snug text-on-surface-variant">
                         {r.description}
                       </span>
                     )}
@@ -156,7 +165,7 @@ export default function ReportsBoard({ reports, totals, view }: Props) {
                 {selection?.id === r.id && <ReportDetails report={r} />}
               </li>
             ))}
-            <Pager view={view} count={countFor(view.filter, totals)} />
+            {!view.code && <Pager view={view} count={countFor(view.filter, totals)} />}
           </ul>
         )}
       </div>
@@ -167,7 +176,7 @@ export default function ReportsBoard({ reports, totals, view }: Props) {
 // Shows only some of the reports, with how many there are in all. No prefetch, every one of these
 // would otherwise ask the server for a page nobody opened yet.
 function FilterPill({ filter, view, count, children }: { filter: BoardFilter | null; view: BoardView; count: number; children: React.ReactNode }) {
-  const active = view.filter === filter;
+  const active = view.filter === filter && !view.code;
   return (
     <Link
       href={boardHref({ filter, page: 1 })}
@@ -183,23 +192,51 @@ function FilterPill({ filter, view, count, children }: { filter: BoardFilter | n
   );
 }
 
+// Finds the report whose code a citizen names.
+function CodeSearch({ code }: { code?: string }) {
+  return (
+    <Form action="/dashboard" prefetch={false} role="search" className="relative">
+      <input
+        name="code"
+        required
+        defaultValue={code}
+        pattern={CODE_PATTERN}
+        title="Codul are 8 litere și cifre, de exemplu 72d91f04"
+        aria-label="Caută după codul sesizării"
+        placeholder="Cod sesizare"
+        autoComplete="off"
+        className="h-8 w-40 rounded-full border border-outline-variant/60 bg-surface-container-lowest pl-3 pr-9 font-body-sm text-body-sm text-on-surface outline-none placeholder:text-on-surface-variant hover:border-outline focus:border-primary focus:ring-1 focus:ring-primary"
+      />
+      <button
+        type="submit"
+        aria-label="Caută"
+        className="absolute right-0 top-0 grid h-8 w-9 place-items-center rounded-full text-on-surface-variant hover:text-on-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+      >
+        <Icon node={Search} className="h-4 w-4" />
+      </button>
+    </Form>
+  );
+}
+
 // The last row of the list, only when the reports don't fit on one page.
 function Pager({ view, count }: { view: BoardView; count: number }) {
   const pages = pagesFor(count);
   if (pages === 1) return null;
   const first = (view.page - 1) * PAGE_SIZE + 1;
+  // the overdue filter starts with the oldest
+  const [before, after] = view.filter === "overdue" ? ["Mai vechi", "Mai noi"] : ["Mai noi", "Mai vechi"];
   return (
     <li>
       <nav aria-label="Paginile listei" className="flex items-center justify-between gap-3">
         <PageLink view={view} page={view.page - 1} pages={pages}>
           <Icon node={ChevronLeft} className="h-4 w-4" />
-          Mai noi
+          {before}
         </PageLink>
         <span className="text-center font-body-sm text-body-sm text-on-surface-variant">
           {first}–{Math.min(first + PAGE_SIZE - 1, count)} din {count}
         </span>
         <PageLink view={view} page={view.page + 1} pages={pages}>
-          Mai vechi
+          {after}
           <Icon node={ChevronRight} className="h-4 w-4" />
         </PageLink>
       </nav>

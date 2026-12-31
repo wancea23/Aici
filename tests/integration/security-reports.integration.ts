@@ -109,6 +109,11 @@ test("the panel opens any page and filter from its address, and a page past the 
   }
   assert.ok(!(await call("/dashboard?status=rezolvat", { cookie })).text.includes(text));
 
+  const id = await newReport(null, "nou", `${text}-cod`);
+  const found = JSON.parse((await call(`/api/reports?code=${id.slice(0, 8)}`, { cookie })).text) as { id: string }[];
+  assert.deepEqual(found.map((r) => r.id), [id]);
+  assert.ok((await call(`/dashboard?code=${id.slice(0, 8)}`, { cookie })).text.includes(`${text}-cod`));
+
   const past = await call("/dashboard?status=respins&page=999999", { cookie });
   assert.equal(past.status, 307);
   assert.match(past.location, /\/dashboard\?status=respins(&page=\d{1,4})?$/);
