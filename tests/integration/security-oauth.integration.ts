@@ -370,3 +370,44 @@ test("a session opened while the password is reset does not outlive the reset", 
   assert.ok(res.location.includes("/sign-in?oauth_error=state_invalid"), res.location);
   assert.equal((await sql`select id from citizen_sessions where user_id = ${citizen.id}`).length, 0);
 });
+
+test("disconnecting a social account signs the other devices out", async () => {
+  const { default: sql } = await loadOwner();
+  const citizen = await newCitizen(PASSWORD);
+  const owner = await newCitizenSession(citizen.id);
+  googleUser = newUser();
+  await sql`insert into citizen_identities (user_id, provider, provider_user_hash) values (${citizen.id}, 'google', ${await identityHash(googleUser)})`;
+  const flow = await begin();
+  const stranger = cookiesOf((await finish(flow.callback, flow.cookie)).headers);
+  const open = async (cookie: string) => (await call("/api/citizen/export", { cookie })).status;
+  assert.equal(await open(stranger), 200);
+
+  assert.equal((await call("/api/citizen/oauth/unlink", { body: { provider: "google" }, cookie: owner.cookie })).status, 200);
+  assert.equal(await open(stranger), 401, "whoever came in with that Google account is still inside");
+  assert.equal(await open(owner.cookie), 200, "the owner stays signed in here");
+});
+
+test("the address of the social account is not stored, and an older one is in the export", async () => {
+  const { default: sql } = await loadOwner();
+  const { encryptText } = await loadCrypto();
+  const exported = async (cookie: string) =>
+    (await call("/api/citizen/export", { cookie })).data.account as { linked_providers: { provider: string; email: string | null }[] };
+
+  const user = newUser();
+  const flow = await begin("", "", user);
+  const cookie = cookiesOf((await finish(flow.callback, flow.cookie)).headers);
+  const [row] = await sql`select id, provider_email from citizen_identities where provider_user_hash = ${await identityHash(user)}`;
+  assert.equal(row.provider_email, null);
+  assert.deepEqual((await exported(cookie)).linked_providers.map((p) => p.email), [null]);
+
+  // a row written before, by the older version of the app
+  await sql`update citizen_identities set provider_email = ${encryptText("work@example.test", `identity:${row.id}:email`)} where id = ${row.id}`;
+  assert.deepEqual((await exported(cookie)).linked_providers.map((p) => p.email), ["work@example.test"]);
+
+  // the password step before linking keeps nothing either
+  const owner = await newCitizen(PASSWORD);
+  const conflict = await begin("", "", newUser({ email: owner.email }));
+  assert.ok((await finish(conflict.callback, conflict.cookie)).location.endsWith("/sign-in/link"));
+  const [pending] = await sql`select provider_email from oauth_pending_links where user_id = ${owner.id}`;
+  assert.equal(pending.provider_email, null);
+});

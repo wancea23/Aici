@@ -3,7 +3,7 @@ import { z } from "zod";
 import { OAUTH_PROVIDERS, providerLabels } from "@/features/oauth/providers";
 import { unlinkIdentity } from "@/features/oauth/store";
 import { auditCitizen } from "@/features/citizens/accounts";
-import { currentCitizen } from "@/features/citizens/session";
+import { currentCitizen, endOtherCitizenSessions } from "@/features/citizens/session";
 import { appUrl, canSendMail, oauthLinkMail, sendMail } from "@/server/mail";
 import { fail, json } from "@/server/http/responses";
 import { sameOrigin } from "@/server/security/csrf";
@@ -36,6 +36,8 @@ async function handlePost(req: Request) {
     );
   }
 
+  // Whoever came in with the provider's account may still be signed in on another device.
+  await endOtherCitizenSessions(citizen.id);
   await auditCitizen("citizen.oauth_unlink", "success", citizen.id, { provider });
 
   const base = appUrl(req);

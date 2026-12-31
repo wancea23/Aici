@@ -29,6 +29,7 @@ export default function ConnectedAccountsPanel({
   const router = useRouter();
   const [busyProvider, setBusyProvider] = useState<OAuthProvider | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [unlinked, setUnlinked] = useState<OAuthProvider | null>(null);
   // the provider being connected, while the panel asks for the password (and the 2FA code)
   const [connecting, setConnecting] = useState<OAuthProvider | null>(null);
   const [password, setPassword] = useState("");
@@ -47,6 +48,7 @@ export default function ConnectedAccountsPanel({
 
   async function unlink(provider: OAuthProvider) {
     setError(null);
+    setUnlinked(null);
     setBusyProvider(provider);
     const res = await sendJson("/api/citizen/oauth/unlink", { provider });
     setBusyProvider(null);
@@ -54,6 +56,7 @@ export default function ConnectedAccountsPanel({
       setError(res.data.error ?? "Nu s-a putut deconecta contul.");
       return;
     }
+    setUnlinked(provider);
     router.replace("/profile#setari");
     router.refresh();
   }
@@ -106,6 +109,12 @@ export default function ConnectedAccountsPanel({
           }`}
         >
           {notice.text}
+        </p>
+      )}
+
+      {unlinked && (
+        <p role="status" className="text-xs text-teal-800 dark:text-teal-300">
+          Am deconectat {providerLabels[unlinked]}. Celelalte dispozitive au fost deconectate de la cont.
         </p>
       )}
 

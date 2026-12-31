@@ -569,8 +569,12 @@ test("A borrowed session can't add a way to sign in, and a password reset remove
   // After a reset from the email link neither the session nor the GitHub account opens it.
   const token = await createPasswordReset(userId);
   const newPassword = "AltaParolaSigura!2026#Test";
-  assert.equal((await postJson(new Jar(), "/api/citizen/reset", { token, password: newPassword })).status, 200);
+  const reset = await postJson(new Jar(), "/api/citizen/reset", { token, password: newPassword });
+  assert.equal(reset.status, 200);
+  assert.deepEqual(reset.data.disconnected, ["GitHub"], "the page has to say what was disconnected");
   assert.equal(await linkedCount(), 0);
+  const again = await createPasswordReset(userId);
+  assert.deepEqual((await postJson(new Jar(), "/api/citizen/reset", { token: again, password: newPassword })).data.disconnected, []);
   assert.equal((await postJson(desk, "/api/citizen/oauth/github", { password: newPassword })).status, 401);
   const thief = new Jar();
   await runOAuthFlow(thief, "github", github);

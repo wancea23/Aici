@@ -143,7 +143,7 @@ export async function findPasswordReset(token: string): Promise<PasswordReset | 
 // Using the link, saving the password and signing out every device happen together, so the
 // link works once and a session someone else may hold ends with the old password. Connected
 // Google, Facebook and GitHub logins go too, one of them may belong to that someone else. The
-// owner connects theirs again by clicking it once and typing the new password.
+// page and the email after the reset tell the owner, who connects theirs again from the profile.
 export async function redeemPasswordReset(reset: PasswordReset, passwordHash: string): Promise<boolean> {
   return sql.begin(async (tx) => {
     const [taken] = await tx`

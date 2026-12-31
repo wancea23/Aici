@@ -15,7 +15,14 @@ const dangerButton =
 const labelClass = "mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-300";
 const inputClass = `px-3 py-2 ${field}`;
 
-export default function AccountData({ hasPassword = true }: { hasPassword?: boolean }) {
+export default function AccountData({
+  hasPassword = true,
+  publicPhotos,
+}: {
+  hasPassword?: boolean;
+  // PUBLIC_DETAILS, the same setting the /privacy page follows
+  publicPhotos: boolean;
+}) {
   const router = useRouter();
   const [open, setOpen] = useState(false);
   const [password, setPassword] = useState("");
@@ -44,7 +51,10 @@ export default function AccountData({ hasPassword = true }: { hasPassword?: bool
       <h2 className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">Datele tale</h2>
       <p className="mt-1 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
         Descarcă tot ce are Aici despre tine: contul, sesizările cu locația exactă, istoricul lor și
-        sesiunile deschise. Pozele rămân la linkurile din fișier, pe care doar tu le poți deschide.
+        sesiunile deschise. Pozele rămân la linkurile din fișier
+        {publicPhotos
+          ? ". În perioada beta le poate vedea oricine pe hartă, cât timp sesizarea nu este respinsă."
+          : ", pe care le puteți deschide doar tu și primăria."}
       </p>
       <a href="/api/citizen/export" download className={`mt-3 ${button}`}>
         <Icon node={Download} className="h-4 w-4" />
