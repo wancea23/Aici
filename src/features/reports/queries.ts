@@ -44,23 +44,37 @@ export type PublicReport = Pick<Report, "id" | "category" | "status" | "lat" | "
   count: number;
 };
 
+// The most pins the public map gets.
+export const PUBLIC_LIMIT = 500;
+
 // What the public map shows: the point rounded to about 100 m even for old rows, no
 // rejected reports, and one pin per group. The description only comes along while
 // PUBLIC_DETAILS is on. No identity is set, so row-level security's public policy is what
-// actually keeps rejected reports out, same as the explicit where clause below. It runs as
+// actually keeps rejected reports out, same as the explicit statuses below. It runs as
 // app_public, so the reporter and the exact location can't be read here even by mistake.
-export async function listPublicReports(details: boolean, limit = 500): Promise<PublicReport[]> {
-  const rows = await withAccess({ publicOnly: true }, (sql) => sql`
-    select r.id, r.category, r.status, r.description,
-           round(ST_Y(r.geom)::numeric, 3)::float8 as lat,
-           round(ST_X(r.geom)::numeric, 3)::float8 as lng,
-           r.created_at,
-           1 + (select count(*) from reports m where m.duplicate_of = r.id)::int as count
-    from reports r
-    where r.status <> 'respins' and r.duplicate_of is null
-    order by r.created_at desc
-    limit ${limit}
-  `);
+//
+// Past the limit, open reports go first: solved ones pile up for years and would push them off
+// the map. Each list is read newest first on its own, so the index on created_at does the work.
+// One "order by" over both would sort the whole table on every read.
+export async function listPublicReports(details: boolean, limit = PUBLIC_LIMIT): Promise<PublicReport[]> {
+  const rows = await withAccess({ publicOnly: true }, (sql) => {
+    const newest = (statuses: postgres.Fragment) => sql`
+      select r.id, r.category, r.status, r.description,
+             round(ST_Y(r.geom)::numeric, 3)::float8 as lat,
+             round(ST_X(r.geom)::numeric, 3)::float8 as lng,
+             r.created_at,
+             1 + (select count(*) from reports m where m.duplicate_of = r.id)::int as count
+      from reports r
+      where r.status in (${statuses}) and r.duplicate_of is null
+      order by r.created_at desc
+      limit ${limit}
+    `;
+    return sql`
+      select * from ((${newest(sql`'nou', 'in_lucru'`)}) union all (${newest(sql`'rezolvat'`)})) shown
+      order by status = 'rezolvat', created_at desc
+      limit ${limit}
+    `;
+  });
   return rows.map((r) => ({
     id: r.id,
     category: r.category,

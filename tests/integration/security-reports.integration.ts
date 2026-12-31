@@ -1,6 +1,7 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { createServer, type AddressInfo } from "node:net";
 import { join } from "node:path";
 import { BASE_URL, ORIGIN, call, loadCrypto, loadOwner, newCitizen, newCitizenSession, newReport, newStaff, newStaffSession, testIp } from "./security-helpers";
@@ -119,6 +120,37 @@ test("an old row with an exact point is still rounded on the public map", async 
   await sql`update reports set geom = ST_SetSRID(ST_MakePoint(28.8543219, 47.0123456), 4326) where id = ${id}`;
   const pin = (await listPublicReports(true, 1000)).find((r) => r.id === id);
   assert.deepEqual([pin!.lat, pin!.lng], [47.012, 28.854]);
+});
+
+test("past the limit of the public map, open reports go first and then the newest solved ones", async () => {
+  const { default: sql } = await loadOwner();
+  const { listPublicReports } = await import("../../src/features/reports/queries");
+  const insert = async (status: string, createdAt: Date) => {
+    const id = randomUUID();
+    await sql`
+      insert into reports (id, category, description, location, status, geom, created_at)
+      values (${id}, 'groapa', '', '', ${status}, ST_SetSRID(ST_MakePoint(28.8412, 47.0312), 4326), ${createdAt})
+    `;
+    return id;
+  };
+  const years = (n: number) => new Date(Date.now() + n * 365 * 24 * 60 * 60 * 1000);
+  // The dates put the open one last and the solved one first, whatever else is in the database.
+  const waiting = await insert("in_lucru", years(-20));
+  const solved = await insert("rezolvat", years(1));
+  try {
+    const [{ open }] = await sql`
+      select count(*)::int as open from reports where status in ('nou', 'in_lucru') and duplicate_of is null
+    `;
+    const full = await listPublicReports(false, open);
+    assert.equal(full.length, open);
+    assert.equal(full.at(-1)!.id, waiting);
+    assert.ok(full.every((r) => r.status !== "rezolvat"));
+
+    const oneMore = await listPublicReports(false, open + 1);
+    assert.deepEqual(oneMore.slice(-2).map((r) => r.id), [waiting, solved]);
+  } finally {
+    await sql`delete from reports where id in (${waiting}, ${solved})`;
+  }
 });
 
 test("a photo over the size limit is refused", async () => {
