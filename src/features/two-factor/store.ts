@@ -62,7 +62,7 @@ export async function confirmSetup(kind: AccountKind, userId: string, code: stri
   const [done] = await sql`
     update ${sql(TABLE[kind])}
     set totp_enabled_at = now(), totp_last_step = ${step},
-        recovery_codes = ${sql.array(codes.map(hashRecoveryCode))}, updated_at = now()
+        recovery_codes = ${codes.map(hashRecoveryCode)}::text[], updated_at = now()
     where id = ${userId} and totp_enabled_at is null
     returning id
   `;

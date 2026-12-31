@@ -1,5 +1,5 @@
 import "server-only";
-import type { JSONValue } from "postgres";
+import type postgres from "postgres";
 import sql from "@/server/db/owner";
 import type { ClientInfo } from "@/server/http/request";
 
@@ -21,7 +21,7 @@ export async function audit(entry: AuditEntry) {
       values (
         ${entry.actorId ?? null}, ${entry.action}, ${entry.targetType ?? null}, ${entry.targetId ?? null},
         ${entry.status}, ${entry.client?.ip ?? null}, ${entry.client?.userAgent ?? null},
-        ${sql.json((entry.details ?? {}) as JSONValue)}
+        ${sql.json((entry.details ?? {}) as postgres.JSONValue)}
       )
     `;
   } catch (err) {
