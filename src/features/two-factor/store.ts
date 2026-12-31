@@ -48,8 +48,13 @@ export async function startSetup(kind: AccountKind, userId: string, email: strin
 
 // Step 2: the first code from the app. Only then is it on, with ten fresh backup codes,
 // returned once in plain text. Null for a wrong code or when there is no setup to finish.
-export async function confirmSetup(kind: AccountKind, userId: string, code: string): Promise<string[] | null> {
-  const [row] = await sql<{ totp_secret: string }[]>`
+export async function confirmSetup(
+  kind: AccountKind,
+  userId: string,
+  code: string,
+  db = sql
+): Promise<string[] | null> {
+  const [row] = await db<{ totp_secret: string }[]>`
     select totp_secret from ${sql(TABLE[kind])}
     where id = ${userId} and totp_enabled_at is null and totp_secret is not null
   `;
@@ -59,7 +64,7 @@ export async function confirmSetup(kind: AccountKind, userId: string, code: stri
   if (step === null) return null;
 
   const codes = newRecoveryCodes();
-  const [done] = await sql`
+  const [done] = await db`
     update ${sql(TABLE[kind])}
     set totp_enabled_at = now(), totp_last_step = ${step},
         recovery_codes = ${sql.array(codes.map(hashRecoveryCode))}, updated_at = now()
@@ -75,19 +80,20 @@ export async function confirmSetup(kind: AccountKind, userId: string, code: stri
 export async function checkSecondFactor(
   kind: AccountKind,
   userId: string,
-  input: string
+  input: string,
+  db = sql
 ): Promise<"app" | "recovery" | null> {
   const code = input.replace(/\s/g, "");
 
   if (/^\d{6}$/.test(code)) {
-    const [row] = await sql<{ totp_secret: string }[]>`
+    const [row] = await db<{ totp_secret: string }[]>`
       select totp_secret from ${sql(TABLE[kind])}
       where id = ${userId} and totp_enabled_at is not null
     `;
     if (!row) return null;
     const step = matchTotp(readSecret(kind, userId, row.totp_secret), code);
     if (step === null) return null;
-    const [used] = await sql`
+    const [used] = await db`
       update ${sql(TABLE[kind])} set totp_last_step = ${step}
       where id = ${userId} and (totp_last_step is null or totp_last_step < ${step})
       returning id
@@ -97,7 +103,7 @@ export async function checkSecondFactor(
 
   if (!looksLikeRecoveryCode(code)) return null;
   const hash = hashRecoveryCode(code);
-  const [used] = await sql`
+  const [used] = await db`
     update ${sql(TABLE[kind])}
     set recovery_codes = array_remove(recovery_codes, ${hash}), updated_at = now()
     where id = ${userId} and totp_enabled_at is not null and ${hash} = any(recovery_codes)
@@ -106,8 +112,8 @@ export async function checkSecondFactor(
   return used ? "recovery" : null;
 }
 
-export async function disableTwoFactor(kind: AccountKind, userId: string) {
-  await sql`
+export async function disableTwoFactor(kind: AccountKind, userId: string, db = sql) {
+  await db`
     update ${sql(TABLE[kind])}
     set totp_secret = null, totp_enabled_at = null, totp_last_step = null,
         recovery_codes = '{}', updated_at = now()

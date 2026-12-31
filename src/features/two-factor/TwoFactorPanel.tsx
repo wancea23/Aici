@@ -118,6 +118,8 @@ export default function TwoFactorPanel({
     const res = await sendJson(`${api}/${path}`, body);
     setBusy(false);
     if (!res.ok) setError(res.data.error ?? "A apărut o eroare.");
+    // already on or already off (another tab, or a lost answer), so the page shows an old state
+    if (res.status === 409) router.refresh();
     return res.ok ? res.data : null;
   }
 
@@ -203,13 +205,10 @@ export default function TwoFactorPanel({
           <p className={s.text}>
             Activă din {status.since ? formatDay(status.since) : "-"}. La fiecare conectare îți cerem
             codul din aplicație. Coduri de rezervă rămase:{" "}
-            <span className={s.strong}>{status.codesLeft} din 10</span>.
+            <span className={s.strong}>{status.codesLeft} din 10</span>. Dacă nu le mai ai, dezactivează
+            și activează din nou ca să primești altele.
           </p>
-          {status.codesLeft <= 3 && (
-            <p className={s.error}>
-              Îți rămân puține coduri de rezervă. Dezactivează și activează din nou ca să primești altele.
-            </p>
-          )}
+          {status.codesLeft <= 3 && <p className={s.error}>Îți rămân puține coduri de rezervă.</p>}
           <button type="button" onClick={() => reset("disable")} className={s.button}>
             <Icon node={ShieldOff} className="h-4 w-4" />
             Dezactivează

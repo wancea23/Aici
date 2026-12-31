@@ -42,8 +42,13 @@ export async function currentLoginChallenge(kind: AccountKind): Promise<{ id: st
 }
 
 // Works once: of two requests with right codes, only the one that deletes the row goes on.
-export async function finishLoginChallenge(kind: AccountKind, id: string) {
-  const [row] = await sql`delete from login_challenges where id = ${id} and expires_at > now() returning id`;
-  await setCookie(kind, "", 0);
+// Inside a transaction (tx) the cookie stays, the caller clears it after the commit.
+export async function finishLoginChallenge(kind: AccountKind, id: string, tx?: typeof sql) {
+  const [row] = await (tx ?? sql)`delete from login_challenges where id = ${id} and expires_at > now() returning id`;
+  if (!tx) await clearLoginChallenge(kind);
   return Boolean(row);
+}
+
+export async function clearLoginChallenge(kind: AccountKind) {
+  await setCookie(kind, "", 0);
 }

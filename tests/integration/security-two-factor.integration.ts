@@ -1,6 +1,8 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { PASSWORD, call, loadCrypto, loadOwner, loadTokens, newCitizen, newCitizenSession, newStaff, newStaffSession } from "./security-helpers";
+import {
+  PASSWORD, call, loadCrypto, loadOwner, loadTokens, newCitizen, newCitizenSession, newStaff, newStaffSession, refusing,
+} from "./security-helpers";
 
 const loadTotp = () => import("../../src/server/security/totp");
 
@@ -111,6 +113,84 @@ for (const kind of ["staff", "citizen"] as const) {
     assert.equal((await call(`${base}/setup`, { body: { password: PASSWORD }, cookie: elsewhere.cookie })).status, 401, "the other device is signed out");
     assert.equal((await call(`${base}/setup`, { body: { password: PASSWORD }, cookie: here.cookie })).status, 409);
     assert.equal(await stored(), secret);
+  });
+}
+
+// Every change below is stopped on the way by the database. Nothing may be half done after it.
+for (const kind of ["staff", "citizen"] as const) {
+  const sessions = `${kind}_sessions`;
+  const base = kind === "staff" ? "/api/auth/2fa" : "/api/citizen/2fa";
+  const newSession = kind === "staff" ? newStaffSession : newCitizenSession;
+  const account = async (id: string) => {
+    const { default: sql } = await loadOwner();
+    const [row] = await sql`
+      select totp_enabled_at is not null as is_on, cardinality(recovery_codes) as codes, totp_secret
+      from ${sql(TABLES[kind])} where id = ${id}
+    `;
+    return row;
+  };
+  // an account with one backup code
+  const withBackupCode = async () => {
+    const { default: sql } = await loadOwner();
+    const { hashRecoveryCode, newRecoveryCodes } = await import("../../src/server/security/recovery-codes");
+    const user = await withTwoFactor(kind);
+    const [backup] = newRecoveryCodes();
+    await sql`update ${sql(TABLES[kind])} set recovery_codes = ${sql.array([hashRecoveryCode(backup)])} where id = ${user.id}`;
+    return { ...user, backup };
+  };
+
+  test(`${kind}: a sign in that fails doesn't use up the backup code, but the try is counted`, async () => {
+    const { default: sql } = await loadOwner();
+    const user = await withBackupCode();
+    const { cookie } = await passwordStep(kind, user.email);
+    await refusing(`insert on ${sessions}`, `new.user_id = '${user.id}'`, async () => {
+      const failed = await sendCode(kind, cookie, user.backup);
+      assert.deepEqual([failed.status, failed.headers.getSetCookie().length], [500, 0]);
+    });
+    assert.equal((await account(user.id)).codes, 1);
+    const [limit] = await sql`select attempts from staff_rate_limits where rate_key = ${`2fa-login:${kind}:${user.id}`}`;
+    assert.equal(limit?.attempts, 1);
+
+    const again = await sendCode(kind, cookie, user.backup);
+    assert.ok(opensSession(again.headers), again.text);
+    assert.equal((await account(user.id)).codes, 0);
+  });
+
+  test(`${kind}: turning it on is all or nothing, so the backup codes are always shown`, async () => {
+    const { decryptText } = await loadCrypto();
+    const { hotp, timeStep } = await loadTotp();
+    const user = kind === "staff" ? await newStaff("operator", PASSWORD) : await newCitizen(PASSWORD);
+    const [here, elsewhere] = [await newSession(user.id), await newSession(user.id)];
+    assert.equal((await call(`${base}/setup`, { body: { password: PASSWORD }, cookie: here.cookie })).status, 200);
+    const secret = Buffer.from(decryptText((await account(user.id)).totp_secret, `${kind}:${user.id}:totp`), "hex");
+    const confirm = () => call(`${base}/confirm`, { body: { code: hotp(secret, timeStep()) }, cookie: here.cookie });
+
+    await refusing(`delete on ${sessions}`, `old.user_id = '${user.id}'`, async () => {
+      assert.equal((await confirm()).status, 500);
+    });
+    assert.equal((await account(user.id)).is_on, false);
+
+    const done = await confirm();
+    assert.equal((done.data.codes as string[] | undefined)?.length, 10, done.text);
+    assert.equal((await call(`${base}/setup`, { body: { password: PASSWORD }, cookie: elsewhere.cookie })).status, 401);
+    // that answer could be lost on the way: the next try says it is on and how to get new codes
+    const late = await confirm();
+    assert.equal(late.status, 409);
+    assert.match(String(late.data.error), /deja activă.*codurile de rezervă/);
+  });
+
+  test(`${kind}: turning it off is all or nothing too`, async () => {
+    const user = await withBackupCode();
+    const { cookie } = await newSession(user.id);
+    const disable = () => call(`${base}/disable`, { body: { password: PASSWORD, code: user.backup }, cookie });
+    await refusing(`update on ${TABLES[kind]}`, `old.id = '${user.id}' and new.totp_enabled_at is null`, async () => {
+      assert.equal((await disable()).status, 500);
+    });
+    const kept = await account(user.id);
+    assert.deepEqual([kept.is_on, kept.codes], [true, 1]);
+    assert.equal((await disable()).status, 200);
+    assert.equal((await account(user.id)).is_on, false);
+    assert.equal((await disable()).status, 409, "already off, not a wrong code");
   });
 }
 

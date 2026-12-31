@@ -34,8 +34,8 @@ export async function findStaffByEmail(email: string): Promise<StaffAccount | nu
   return row ?? null;
 }
 
-export async function findStaffById(id: string): Promise<StaffAccount | null> {
-  const [row] = await sql<StaffAccount[]>`
+export async function findStaffById(id: string, db = sql): Promise<StaffAccount | null> {
+  const [row] = await db<StaffAccount[]>`
     select id, email, password_hash, role, is_active, force_password_reset,
            totp_enabled_at is not null as two_factor
     from staff_users where id = ${id}
