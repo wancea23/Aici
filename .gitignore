@@ -12,3 +12,7 @@ tsconfig.tsbuildinfo
 .vercel
 .env*
 !.env.example
+# Database dumps and keys. The schema is the only SQL file that belongs here.
+*.sql
+!db/init.sql
+*.pem
