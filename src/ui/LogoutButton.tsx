@@ -26,6 +26,8 @@ export default function LogoutButton({
     await sendJson(endpoint);
     router.push(to);
     router.refresh();
+    // what was typed in this tab and not saved must not wait here for the next person
+    sessionStorage.clear();
   }
 
   return (

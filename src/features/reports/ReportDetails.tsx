@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { useRouter } from "next/navigation";
+import Link from "next/link";
 import { CalendarClock, Check, Copy, ExternalLink, Fingerprint, Info, MapPin } from "lucide";
 import Icon from "@/ui/Icon";
 import type { Report } from "@/features/reports/queries";
@@ -11,16 +11,28 @@ import { inputClass, labelClass, primaryButton } from "@/ui/themed-styles";
 import { statusLabels, statuses } from "@/features/reports/validation";
 import { reportCode } from "@/features/reports/board";
 import { answerDeadline, deadlineText } from "@/features/reports/deadline";
-import { formatDate, formatDay } from "@/ui/format";
+import { emptyDraft, keepDraft, readDraft, type Draft } from "@/features/reports/drafts";
+import { formatDate, formatDay, howMany } from "@/ui/format";
 
 // inputClass has a fixed height, a textarea needs its own
 const textareaClass =
   "w-full resize-y rounded-lg border-none bg-surface-container-low px-space-md py-2.5 text-body-md text-on-surface " +
   "placeholder:text-outline outline-none transition-all focus:bg-surface-container-lowest focus:ring-4 focus:ring-primary/10";
 
+// conflict: a colleague changed the status first. lost: it failed after the form was already closed.
+export type SaveStep = "sending" | "saved" | "conflict" | "lost";
+
+type FormProps = {
+  report: Report;
+  // whose unsaved text this is
+  staffId: string;
+  onSave: (report: Report, step: SaveStep) => void;
+};
+
 // Opens under the picked card in the panel: the whole text, photo, deadline, exact location, history
 // and answer form.
-export default function ReportDetails({ report }: { report: Report }) {
+export default function ReportDetails(props: FormProps) {
+  const { report } = props;
   const deadline = answerDeadline(report.created_at, report.status);
   const late = deadline !== null && deadline.daysLeft < 0;
 
@@ -66,8 +78,7 @@ export default function ReportDetails({ report }: { report: Report }) {
         <p className="mb-2 font-label-md text-label-md uppercase tracking-wider text-on-surface-variant">Istoric</p>
         <ReportTimeline createdAt={report.created_at} events={report.events} audience="staff" />
       </div>
-      {/* a fresh form once the saved change comes back from the server */}
-      <StatusForm key={`${report.status}:${report.events.length}`} report={report} />
+      <StatusForm {...props} />
     </div>
   );
 }
@@ -195,44 +206,76 @@ export function DeadlinePill({ createdAt, status }: { createdAt: string; status:
   );
 }
 
-function StatusForm({ report }: { report: Report }) {
-  const router = useRouter();
-  const [status, setStatus] = useState(report.status);
-  const [note, setNote] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+const MAX_NOTE = 1000;
+const SAVE_TIMEOUT_MS = 20_000;
 
-  const nothingNew = status === report.status && note.trim() === "";
-  const needsReason = status === "respins" && note.trim() === "";
+function StatusForm({ report, staffId, onSave }: FormProps) {
+  const form = useRef<HTMLFormElement>(null);
+  // the details only open after a click, so this never runs on the server
+  const [draft, setDraft] = useState(() => readDraft(staffId, report.id));
+  // The status in the server's last answer. It is newer than the page until the page is read again,
+  // and then report is a new object.
+  const [answer, setAnswer] = useState<{ report: Report; status: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<{ text: string; signIn?: string } | null>(null);
+
+  const current = answer?.report === report ? answer.status : report.status;
+  // A status picked before a colleague changed the report doesn't count any more, the text does.
+  const status = draft.picked?.seen === current ? draft.picked.status : current;
+  const length = draft.note.trim().length;
+  const tooLong = length > MAX_NOTE;
+  const nothingNew = status === current && length === 0;
+  const needsReason = status === "respins" && length === 0;
+
+  function change(next: Draft) {
+    setDraft(next);
+    keepDraft(staffId, report.id, next);
+  }
 
   async function onSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    if (nothingNew || needsReason) return;
+    if (busy || nothingNew || needsReason || tooLong) return;
     setBusy(true);
-    setError("");
+    setError(null);
+    onSave(report, "sending");
+    // The same text sent again keeps its id, a changed one gets a new id (see the fields below).
+    const sent = { ...draft, saveId: draft.saveId ?? crypto.randomUUID() };
+    change(sent);
     const res = await fetch(`/api/reports/${report.id}/status`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ status, note, from: report.status }),
+      body: JSON.stringify({ status, note: sent.note, from: current, saveId: sent.saveId }),
+      signal: AbortSignal.timeout(SAVE_TIMEOUT_MS),
     }).catch(() => null);
-
-    if (res?.status === 401) {
-      router.push("/login?next=/dashboard");
-      return;
-    }
-    if (!res?.ok) {
-      const data = await res?.json().catch(() => null);
-      setError(data?.error ?? "Nu s-a putut salva. Încearcă din nou.");
-      setBusy(false);
-      return;
-    }
-    setNote("");
+    const data = await res?.json().catch(() => null);
     setBusy(false);
-    router.refresh();
+
+    if (res?.ok) {
+      setAnswer({ report, status });
+      change(emptyDraft);
+      onSave(report, "saved");
+      return;
+    }
+    // another card was opened meanwhile, so nobody would see the error here
+    if (!form.current) onSave(report, "lost");
+    if (res?.status === 401) {
+      setError({
+        text: "Sesiunea a expirat și nu s-a salvat nimic. Textul rămâne păstrat în acest tab.",
+        signIn: `/login?next=${encodeURIComponent(`${location.pathname}${location.search}#r-${report.id}`)}`,
+      });
+      return;
+    }
+    if (res?.status === 409 && data?.status) {
+      setAnswer({ report, status: data.status });
+      onSave(report, "conflict");
+    }
+    setError({
+      text: data?.error ?? "Nu am primit răspuns de la server. Încearcă din nou, mesajul nu se trimite de două ori.",
+    });
   }
 
   return (
-    <form onSubmit={onSubmit} className="space-y-3 border-t border-outline-variant/60 pt-4">
+    <form ref={form} onSubmit={onSubmit} className="space-y-3 border-t border-outline-variant/60 pt-4">
       <div>
         <label htmlFor={`status-${report.id}`} className={labelClass}>
           Status
@@ -240,7 +283,8 @@ function StatusForm({ report }: { report: Report }) {
         <select
           id={`status-${report.id}`}
           value={status}
-          onChange={(e) => setStatus(e.target.value)}
+          disabled={busy}
+          onChange={(e) => change({ note: draft.note, picked: { status: e.target.value, seen: current } })}
           className={inputClass}
         >
           {statuses.map((s) => (
@@ -261,13 +305,22 @@ function StatusForm({ report }: { report: Report }) {
         </div>
         <textarea
           id={`note-${report.id}`}
-          value={note}
-          onChange={(e) => setNote(e.target.value)}
+          value={draft.note}
+          readOnly={busy}
+          onChange={(e) => change({ note: e.target.value, picked: draft.picked })}
           rows={3}
-          maxLength={1000}
+          aria-invalid={tooLong}
+          aria-describedby={`count-${report.id}`}
           placeholder={status === "respins" ? "Motivul respingerii" : "Ce se întâmplă cu sesizarea"}
           className={textareaClass}
         />
+        <p
+          id={`count-${report.id}`}
+          className={`text-right font-label-md text-label-md ${tooLong ? "text-error" : "text-on-surface-variant"}`}
+        >
+          {tooLong && `Prea lung cu ${howMany(length - MAX_NOTE, "caractere")}: `}
+          {length} / {MAX_NOTE}
+        </p>
         <p
           className={`mt-1.5 flex gap-1.5 font-body-sm text-body-sm ${needsReason ? "text-amber-800 dark:text-amber-300" : "text-on-surface-variant"}`}
         >
@@ -279,10 +332,18 @@ function StatusForm({ report }: { report: Report }) {
       </div>
       {error && (
         <p role="alert" className="font-body-sm text-body-sm text-error">
-          {error}
+          {error.text}
+          {error.signIn && (
+            <>
+              {" "}
+              <Link href={error.signIn} className="font-semibold underline">
+                Autentifică-te din nou
+              </Link>
+            </>
+          )}
         </p>
       )}
-      <button type="submit" disabled={busy || nothingNew || needsReason} className={primaryButton}>
+      <button type="submit" disabled={busy || nothingNew || needsReason || tooLong} className={primaryButton}>
         {busy ? "Se salvează..." : "Salvează"}
       </button>
     </form>

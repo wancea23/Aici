@@ -3,10 +3,11 @@
 import dynamic from "next/dynamic";
 import Form from "next/form";
 import Link from "next/link";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
+import { useCallback, useEffect, useState } from "react";
 import { AlarmClock, ChevronLeft, ChevronRight, Inbox, Search } from "lucide";
 import Icon from "@/ui/Icon";
-import ReportDetails, { DeadlinePill } from "@/features/reports/ReportDetails";
+import ReportDetails, { DeadlinePill, type SaveStep } from "@/features/reports/ReportDetails";
 import type { Report } from "@/features/reports/queries";
 import type { Selection } from "@/features/map/ReportsMap";
 import {
@@ -18,6 +19,7 @@ import {
   type Category,
   type Status,
 } from "@/features/reports/validation";
+import { dropDraftsOfOthers } from "@/features/reports/drafts";
 import { formatDate, howMany, timeAgo } from "@/ui/format";
 import {
   boardHref,
@@ -37,34 +39,46 @@ const ReportsMap = dynamic(() => import("@/features/map/ReportsMap"), {
   loading: () => <div className="h-full w-full animate-pulse bg-surface-container" />,
 });
 
-type Props = { reports: Report[]; totals: BoardTotals; view: BoardView };
+type Props = { reports: Report[]; totals: BoardTotals; view: BoardView; staffId: string };
 
 // reports is the open page, totals counts every report there is.
-export default function ReportsBoard({ reports, totals, view }: Props) {
+export default function ReportsBoard({ reports, totals, view, staffId }: Props) {
+  const router = useRouter();
   const [selection, setSelection] = useState<Selection>(null);
-  const mapBox = useRef<HTMLDivElement>(null);
+  // how the last save ended, shown over the page because the card can leave the list
+  const [notice, setNotice] = useState<{ text: string; failed?: boolean } | null>(null);
 
   const pickFromMap = useCallback((id: string) => setSelection({ id, from: "map" }), []);
 
-  function pickFromList(id: string) {
-    setSelection({ id, from: "list" });
-    const el = mapBox.current;
-    // the top bar is sticky (taller on phones, with the menu), so under it counts as hidden
-    const bar = document.querySelector("header")?.getBoundingClientRect().bottom ?? 0;
-    // no .maplibregl-map means the browser cannot draw it, and then there is nothing to scroll to
-    if (el?.querySelector(".maplibregl-map") && el.getBoundingClientRect().top < bar) {
-      el.scrollIntoView({ behavior: "smooth", block: "start" });
-    }
-  }
+  useEffect(() => dropDraftsOfOthers(staffId), [staffId]);
 
-  // On wide screens the list sits next to the map, so bring the picked card into view.
+  // The card that was open closes and everything under it moves up, so the picked one goes to the top
+  // of the list. On narrow screens the list is under the map, and a tap on a pin should not leave the map.
   useEffect(() => {
-    if (selection?.from !== "map") return;
-    if (!window.matchMedia("(min-width: 1024px)").matches) return;
+    if (!selection) return;
+    if (selection.from === "map" && !window.matchMedia("(min-width: 1024px)").matches) return;
     document
       .getElementById(`r-${selection.id}`)
-      ?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      ?.scrollIntoView({ behavior: "smooth", block: "start" });
   }, [selection]);
+
+  useEffect(() => {
+    if (!notice) return;
+    const timer = setTimeout(() => setNotice(null), notice.failed ? 15_000 : 5_000);
+    return () => clearTimeout(timer);
+  }, [notice]);
+
+  function onSave(report: Report, step: SaveStep) {
+    const code = reportCode(report.id);
+    if (step === "sending") setNotice(null);
+    if (step === "saved") setNotice({ text: `Salvat: sesizarea ${code}.` });
+    if (step === "lost") {
+      setNotice({ text: `Sesizarea ${code} nu s-a salvat. Textul e păstrat, deschide-o din nou.`, failed: true });
+    }
+    // After a conflict the list shows what the colleague wrote, but not with a filter on: there the
+    // report may not belong any more and the open card would disappear with the text in it.
+    if (step === "saved" || (step === "conflict" && !view.filter)) router.refresh();
+  }
 
   return (
     <>
@@ -88,10 +102,7 @@ export default function ReportsBoard({ reports, totals, view }: Props) {
       </nav>
 
       <div className="grid grid-cols-1 gap-6 lg:h-[calc(100vh-10.5rem)] lg:min-h-[28rem] lg:grid-cols-5">
-        <div
-          ref={mapBox}
-          className="isolate h-80 scroll-mt-32 overflow-hidden lg:scroll-mt-20 rounded-xl border border-outline-variant/60 bg-surface-container-lowest shadow-sm lg:col-span-3 lg:h-full"
-        >
+        <div className="isolate h-80 overflow-hidden rounded-xl border border-outline-variant/60 bg-surface-container-lowest shadow-sm lg:col-span-3 lg:h-full">
           <ReportsMap reports={reports} selection={selection} onPick={pickFromMap} />
         </div>
 
@@ -110,10 +121,11 @@ export default function ReportsBoard({ reports, totals, view }: Props) {
           // the key starts every page from the top of the list
           <ul key={boardHref(view)} className="space-y-3 lg:col-span-2 lg:overflow-y-auto lg:p-1">
             {reports.map((r) => (
-              <li key={r.id} id={`r-${r.id}`}>
+              // the margin is for the sticky top bar, taller on phones where it holds the menu
+              <li key={r.id} id={`r-${r.id}`} className="scroll-mt-32 lg:scroll-mt-1">
                 <button
                   type="button"
-                  onClick={() => pickFromList(r.id)}
+                  onClick={() => setSelection({ id: r.id, from: "list" })}
                   aria-expanded={selection?.id === r.id}
                   className={
                     "flex w-full gap-3 rounded-xl border bg-surface-container-lowest p-2.5 text-left transition-[border-color,box-shadow] duration-200 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 " +
@@ -162,11 +174,23 @@ export default function ReportsBoard({ reports, totals, view }: Props) {
                     )}
                   </span>
                 </button>
-                {selection?.id === r.id && <ReportDetails report={r} />}
+                {selection?.id === r.id && <ReportDetails report={r} staffId={staffId} onSave={onSave} />}
               </li>
             ))}
             {!view.code && <Pager view={view} count={countFor(view.filter, totals)} />}
           </ul>
+        )}
+      </div>
+
+      <div role="status" className="pointer-events-none fixed inset-x-4 bottom-4 z-40 flex justify-center">
+        {notice && (
+          <p
+            className={`rounded-full px-5 py-2.5 font-label-lg text-label-lg shadow-lg ${
+              notice.failed ? "bg-error-container text-on-error-container" : "bg-inverse-surface text-inverse-on-surface"
+            }`}
+          >
+            {notice.text}
+          </p>
         )}
       </div>
     </>
