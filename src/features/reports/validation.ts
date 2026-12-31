@@ -69,10 +69,17 @@ export const statusInk: Record<Status, string> = {
 export const serviceArea = { south: 45.4, north: 48.6, west: 26.5, east: 30.2 };
 
 export const outsideArea = "Locația trebuie să fie în Republica Moldova.";
+export const tooLong = "Descrierea poate avea cel mult 1000 de caractere.";
 
 export const reportInput = z.object({
   category: z.enum(categories),
-  description: z.string().trim().max(1000).optional().default(""),
+  // The browser sends every line break of a form as two characters (\r\n), the text box counts one.
+  description: z
+    .string()
+    .transform((text) => text.replace(/\r\n/g, "\n"))
+    .pipe(z.string().trim().max(1000, tooLong))
+    .optional()
+    .default(""),
   lat: z.coerce.number().min(serviceArea.south, outsideArea).max(serviceArea.north, outsideArea),
   lng: z.coerce.number().min(serviceArea.west, outsideArea).max(serviceArea.east, outsideArea),
 });

@@ -2,7 +2,8 @@
 
 import dynamic from "next/dynamic";
 import Link from "next/link";
-import { useCallback, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Camera, LocateFixed, Send } from "lucide";
 import AltchaWidget from "@/ui/AltchaWidget";
 import Icon from "@/ui/Icon";
@@ -42,6 +43,7 @@ function position(enableHighAccuracy: boolean, maximumAge: number) {
 }
 
 export default function ReportForm() {
+  const router = useRouter();
   const [photo, setPhoto] = useState<File | null>(null);
   // The smaller copy that gets uploaded. Started as soon as the photo is picked, so it is
   // usually ready by the time the person presses send, instead of being made only then.
@@ -61,6 +63,8 @@ export default function ReportForm() {
   const [description, setDescription] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // the session ran out, the person chooses between signing in again and sending without it
+  const [expired, setExpired] = useState(false);
   const [doneId, setDoneId] = useState<string | null>(null);
   const [duplicates, setDuplicates] = useState<NearbyReport[] | null>(null);
   const [followedId, setFollowedId] = useState<string | null>(null);
@@ -68,6 +72,15 @@ export default function ReportForm() {
   const [altcha, setAltcha] = useState<string | null>(null);
   // A solved puzzle works once, so the widget remounts after every attempt.
   const [widgetKey, setWidgetKey] = useState(0);
+
+  const pin = pickedByHand ? coords : null;
+
+  // A secret made for this report and sent with it. If the answer gets lost, the second try carries
+  // the same one and the server knows it already saved the report. Any change makes it a new report.
+  const reportKey = useRef<string | null>(null);
+  useEffect(() => {
+    reportKey.current = null;
+  }, [photo, category, description, pin]);
 
   const onAltcha = useCallback((payload: string | null) => {
     setAltcha(payload);
@@ -134,12 +147,14 @@ export default function ReportForm() {
     void locate();
   }
 
-  async function createReport(at: Coords) {
+  async function createReport(at: Coords, withoutAccount = false) {
     if (challenge && !altcha) {
       setError("Bifează verificarea de mai jos.");
       return;
     }
     setBusy(true);
+    setError(null);
+    setExpired(false);
     try {
       const body = new FormData();
       body.set("photo", await (shrunk.current ?? shrinkPhoto(photo!)), "photo.jpg");
@@ -148,9 +163,17 @@ export default function ReportForm() {
       body.set("lat", String(at.lat));
       body.set("lng", String(at.lng));
       if (altcha) body.set("altcha", altcha);
+      // randomUUID is missing on plain http, like a phone that opens the dev server by its address
+      reportKey.current ??= crypto.randomUUID?.() ?? null;
+      if (reportKey.current) body.set("key", reportKey.current);
 
-      const res = await fetch("/api/reports", { method: "POST", body });
+      const res = await fetch(`/api/reports${withoutAccount ? "?anonymous=1" : ""}`, { method: "POST", body });
       const data = await res.json().catch(() => ({}));
+      if (data.expired) {
+        setExpired(true);
+        router.refresh(); // the header still shows the account
+        return;
+      }
       if (!res.ok) {
         if (data.challenge) setChallenge(true);
         if (challenge || data.challenge) {
@@ -174,6 +197,7 @@ export default function ReportForm() {
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     setError(null);
+    setExpired(false);
     if (!photo) return setError("Adaugă o poză.");
     if (challenge && !altcha) return setError("Bifează verificarea de mai jos.");
 
@@ -192,6 +216,10 @@ export default function ReportForm() {
           : "Fără locație nu putem trimite sesizarea. Atinge harta unde e problema."
       );
     }
+
+    // This same report was sent once already, with an answer that got lost or refused. The check was
+    // done then, and now it could only find the person's own report.
+    if (reportKey.current) return createReport(at);
 
     try {
       const params = new URLSearchParams({
@@ -217,6 +245,12 @@ export default function ReportForm() {
     setFollowedId(id);
   }
 
+  function backToForm() {
+    setDuplicates(null);
+    setError(null);
+    setExpired(false);
+  }
+
   function reset() {
     setPhoto(null);
     shrunk.current = null;
@@ -228,6 +262,7 @@ export default function ReportForm() {
     setCategory("groapa");
     setDescription("");
     setError(null);
+    setExpired(false);
     setDoneId(null);
     setDuplicates(null);
     setFollowedId(null);
@@ -246,6 +281,31 @@ export default function ReportForm() {
         </Link>
         .
       </p>
+    </div>
+  ) : null;
+
+  const expiredBox = expired ? (
+    <div role="alert" className="space-y-3 rounded-xl bg-amber-500/10 p-4">
+      <p className="font-label-lg text-label-lg text-amber-700 dark:text-amber-400">
+        Sesiunea a expirat. Sesizarea nu a fost trimisă încă.
+      </p>
+      <p className="font-body-sm text-body-sm text-on-surface-variant">
+        Ca să o găsești în contul tău, conectează-te în fila nouă, apoi întoarce-te aici și trimite din nou. Poza și
+        textul rămân aici.
+      </p>
+      <div className="flex flex-col gap-2 sm:flex-row sm:gap-3">
+        <a href="/sign-in?next=/profile" target="_blank" className={`text-center text-sm sm:flex-1 ${secondaryButton}`}>
+          Conectează-te
+        </a>
+        <button
+          type="button"
+          onClick={() => coords && createReport(coords, true)}
+          disabled={busy}
+          className={`text-sm sm:flex-1 ${secondaryButton}`}
+        >
+          Trimite fără cont
+        </button>
+      </div>
     </div>
   ) : null;
 
@@ -315,6 +375,7 @@ export default function ReportForm() {
         </ul>
 
         {challengeBox}
+        {expiredBox}
 
         {error && (
           <p role="alert" className="font-body-sm text-body-sm text-error">
@@ -339,6 +400,9 @@ export default function ReportForm() {
             {busy ? "Se trimite..." : "Nu, e diferită"}
           </button>
         </div>
+        <button type="button" onClick={backToForm} disabled={busy} className={`text-sm disabled:opacity-50 ${linkClass}`}>
+          Înapoi la formular
+        </button>
       </div>
     );
   }
@@ -439,6 +503,7 @@ export default function ReportForm() {
       </div>
 
       {challengeBox}
+      {expiredBox}
 
       {error && (
         <p role="alert" className="font-body-sm text-body-sm text-error">

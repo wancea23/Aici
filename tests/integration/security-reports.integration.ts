@@ -1,8 +1,10 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { createServer, type AddressInfo } from "node:net";
 import { join } from "node:path";
+import sharp from "sharp";
 import { BASE_URL, ORIGIN, call, loadCrypto, loadOwner, newCitizen, newCitizenSession, newReport, newStaff, newStaffSession, testIp } from "./security-helpers";
 import { MAX_REQUEST_BYTES, MAX_UPLOAD_BYTES } from "../../src/features/photos/upload-limits";
 
@@ -155,4 +157,143 @@ test("pages that show personal data carry the content security policy too", asyn
     // every script tag of the page carries exactly this nonce
     for (const [tag] of res.text.matchAll(/<script\b[^>]*>/gi)) assert.ok(tag.includes(`nonce="${nonce}"`), `${path}: ${tag}`);
   }
+});
+
+// Sends a report like the form does, at a place no other test looks at.
+const photoFile = sharp({ create: { width: 80, height: 80, channels: 3, background: "#46648a" } }).jpeg().toBuffer();
+
+async function sendReport(opts: { description?: string; key?: string; cookie?: string; path?: string; ip?: string }) {
+  const form = new FormData();
+  const fields = { category: "groapa", description: opts.description ?? "", lat: "46.2", lng: "28.3" };
+  for (const [k, v] of Object.entries(fields)) form.set(k, v);
+  if (opts.key) form.set("key", opts.key);
+  form.set("photo", new Blob([new Uint8Array(await photoFile)], { type: "image/jpeg" }), "p.jpg");
+  const res = await fetch(`${BASE_URL}${opts.path ?? "/api/reports"}`, {
+    method: "POST",
+    headers: { Origin: ORIGIN, "X-Forwarded-For": opts.ip ?? testIp(), ...(opts.cookie ? { Cookie: opts.cookie } : {}) },
+    body: form,
+  });
+  const data = (await res.json()) as { id?: string; error?: string; expired?: boolean };
+  return { status: res.status, data, cookies: res.headers.getSetCookie() };
+}
+
+const countReports = async () => {
+  const { default: sql } = await loadOwner();
+  return (await sql`select count(*)::int as n from reports`)[0].n as number;
+};
+const ownerOf = async (id?: string) => {
+  const { default: sql } = await loadOwner();
+  return (await sql`select citizen_id from reports where id = ${id ?? null}`)[0]?.citizen_id;
+};
+
+test("a report sent after the session ran out is not saved until the person chooses", async () => {
+  const { default: sql } = await loadOwner();
+  const citizen = await newCitizen();
+  const session = await newCitizenSession(citizen.id);
+  assert.equal(await ownerOf((await sendReport({ cookie: session.cookie })).data.id), citizen.id);
+
+  await sql`update citizen_sessions set idle_expires_at = now() - interval '1 second' where token_hash = ${session.hash}`;
+  const before = await countReports();
+  const refused = await sendReport({ cookie: session.cookie });
+  assert.deepEqual([refused.status, refused.data.expired], [401, true]);
+  assert.match(refused.data.error!, /Sesiunea a expirat/);
+  assert.equal(await countReports(), before, "nothing is saved without an owner by surprise");
+
+  const sent = await sendReport({ cookie: session.cookie, path: "/api/reports?anonymous=1" });
+  assert.equal(sent.status, 201);
+  assert.equal(await ownerOf(sent.data.id), null);
+  assert.ok(sent.cookies.some((c) => /aici_citizen=;/.test(c) && /max-age=0/i.test(c)), "the dead cookie goes away");
+});
+
+test("without an account, or after a normal sign out, nobody is asked about a session", async () => {
+  const session = await newCitizenSession((await newCitizen()).id);
+  const out = await call("/api/citizen/logout", { body: {}, cookie: session.cookie });
+  assert.ok(out.headers.getSetCookie().some((c) => /aici_citizen=;/.test(c) && /max-age=0/i.test(c)));
+  // the browser may still send the name with nothing in it
+  for (const cookie of [undefined, "__Host-aici_citizen=; aici_citizen="]) {
+    const sent = await sendReport({ cookie });
+    assert.equal(sent.status, 201);
+    assert.equal(await ownerOf(sent.data.id), null);
+  }
+});
+
+test("the same report arriving again is saved once, for a citizen and without an account", async () => {
+  const { default: sql } = await loadOwner();
+  const citizen = await newCitizen();
+  const { cookie } = await newCitizenSession(citizen.id);
+  for (const [who, owner] of [[cookie, citizen.id], [undefined, null]] as const) {
+    const report = { key: randomUUID(), cookie: who };
+    const before = await countReports();
+    const answers = await Promise.all([sendReport(report), sendReport(report), sendReport(report)]);
+    answers.push(await sendReport(report));
+    assert.deepEqual(answers.map((a) => a.status), [201, 201, 201, 201]);
+    assert.equal(new Set(answers.map((a) => a.data.id)).size, 1, "always the same code");
+    assert.equal(await countReports(), before + 1);
+    assert.equal(await ownerOf(answers[0].data.id), owner);
+    assert.equal((await sql`select 1 from report_photos where report_id = ${answers[0].data.id!}`).length, 1);
+  }
+});
+
+test("a second try needs no second ALTCHA", async () => {
+  const { default: sql } = await loadOwner();
+  const report = { key: randomUUID(), ip: testIp() };
+  const first = await sendReport(report);
+  assert.equal(first.status, 201);
+  // all the free reports of this address are used up
+  await sql`update staff_rate_limits set attempts = 11 where rate_key = ${`report-anon-ip:${report.ip}`}`;
+  assert.equal((await sendReport({ ...report, key: randomUUID() })).status, 400, "a new report is asked for one");
+  const again = await sendReport(report);
+  assert.deepEqual([again.status, again.data.id], [201, first.data.id]);
+});
+
+test("the id or the key of someone else's report gives nothing away and changes nothing", async () => {
+  const { default: sql } = await loadOwner();
+  const owner = await newCitizen();
+  const { cookie } = await newCitizenSession(owner.id);
+  const stranger = await newCitizenSession((await newCitizen()).id);
+  const read = async (id: string) => {
+    const [row] = await sql`
+      select r.*, p.sha256 from reports r join report_photos p on p.report_id = r.id where r.id = ${id}
+    `;
+    return row;
+  };
+  const key = randomUUID();
+  const mine = (await sendReport({ key, cookie })).data.id!;
+  const anonymousKey = randomUUID();
+  const anonymous = (await sendReport({ key: anonymousKey })).data.id!;
+  const rejected = await newReport(null, "respins");
+  const missing = randomUUID();
+
+  // Ids can be read on the public map. Sent as a key, each one answers like an id that never existed:
+  // a new report with a code of its own.
+  for (const id of [mine, anonymous, rejected, missing]) {
+    const before = id === missing ? null : await read(id);
+    for (const who of [undefined, stranger.cookie]) {
+      const count = await countReports();
+      const res = await sendReport({ key: id, cookie: who, description: "de la altcineva" });
+      assert.deepEqual([res.status, Object.keys(res.data)], [201, ["id"]]);
+      assert.notEqual(res.data.id, id);
+      assert.equal(await countReports(), count + 1);
+    }
+    if (before) assert.deepEqual(await read(id), before);
+  }
+
+  // Even the real key only works for the account that sent it.
+  assert.notEqual((await sendReport({ key, cookie: stranger.cookie })).data.id, mine);
+  assert.notEqual((await sendReport({ key })).data.id, mine);
+  assert.notEqual((await sendReport({ key: anonymousKey, cookie: stranger.cookie })).data.id, anonymous);
+});
+
+test("a description of 1000 characters with line breaks is accepted, one more is refused with a reason", async () => {
+  const { default: sql } = await loadOwner();
+  const { decryptText } = await loadCrypto();
+  // FormData sends each of the 49 line breaks as two characters, like a browser
+  const text = "rând nou\n".repeat(49).padEnd(1000, "x");
+  const sent = await sendReport({ description: text });
+  assert.equal(sent.status, 201, sent.data.error);
+  const [row] = await sql`select description from reports where id = ${sent.data.id!}`;
+  assert.equal(decryptText(row.description, `report:${sent.data.id}:description`), text);
+
+  const tooLong = await sendReport({ description: `${text}y` });
+  assert.deepEqual([tooLong.status, tooLong.data.error], [400, "Descrierea poate avea cel mult 1000 de caractere."]);
 });
