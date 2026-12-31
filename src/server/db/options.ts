@@ -18,6 +18,16 @@ export function poolOptions(url: string): postgres.Options<Record<string, postgr
     idle_timeout: 20,
     max_lifetime: 60 * 30,
     connect_timeout: 10,
+    // Without these a database that takes the question but never answers (a lost network, a table
+    // locked by a migration) leaves people waiting on an empty page for minutes. After 8 seconds
+    // the query is cancelled and they get the usual error. queue_timeout is the same limit for the
+    // wait for a free connection. No answer to the cancel either: that connection is closed.
+    query_timeout: 8,
+    queue_timeout: 8,
+    cancel_timeout: 2,
+    // The wait before connecting again grows after each failed try. Without this limit of 1 second
+    // it grew to 20, and people still got the error that long after the database was back.
+    backoff: (tries) => Math.min(3 ** tries / 100, 1),
     // "require" only encrypts and accepts any certificate, so someone between Vercel and Neon
     // could pose as the database. "verify-full" also checks the certificate and the host name.
     // Neon's certificate is public (Let's Encrypt); other providers may need their own file first.

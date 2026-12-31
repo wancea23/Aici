@@ -13,13 +13,15 @@ if (/neon\.tech/i.test(dbUrl) && process.env.ALLOW_NON_LOCAL_DB !== "true") {
 }
 const database = new URL(dbUrl);
 
+// true: both sides stay connected, but nothing gets through any more
+let silent = false;
 const visitors = new Set<net.Socket>();
 
 const proxy = net.createServer((app) => {
   const postgres = net.connect(Number(database.port || 5432), database.hostname);
   visitors.add(app);
   for (const [from, to] of [[app, postgres], [postgres, app]]) {
-    from.on("data", (bytes) => to.write(bytes));
+    from.on("data", (bytes) => silent || to.write(bytes));
     from.on("close", () => to.destroy());
     from.on("error", () => {});
   }
@@ -66,4 +68,16 @@ test("a connection lost in the middle of a transaction does not cost the pool a 
   }
   const answers = await Promise.all(Array.from({ length: 10 }, visit));
   assert.equal(answers.length, 10);
+});
+
+test("a database that stops answering gives an error in seconds, and the site works again after it", { timeout: 40_000 }, async () => {
+  await visit();
+  silent = true;
+  const asked = Date.now();
+  await assert.rejects(visit());
+  assert.ok(Date.now() - asked < 15_000, `the visitor waited ${Date.now() - asked} ms`);
+
+  silent = false;
+  await dropEveryone();
+  await visit();
 });
