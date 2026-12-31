@@ -42,6 +42,16 @@ test("live public pages are reachable with hardened security headers and unique 
   assert.ok(nA && nB && nA !== nB, "live responses must issue a fresh CSP nonce per request");
 });
 
+test("live map and ALTCHA workers are served, without them there are no pins and no sign up", async () => {
+  // Both come from inside npm packages, so an update can move or empty them.
+  for (const pathname of ["/maplibre/maplibre-gl-worker.mjs", "/altcha/pbkdf2.js"]) {
+    const res = await fetch(`${LIVE_URL}${pathname}`);
+    assert.equal(res.status, 200, `${pathname} returned ${res.status}`);
+    assert.match(res.headers.get("content-type") ?? "", /^text\/javascript/, pathname);
+    assert.ok((await res.arrayBuffer()).byteLength > 1024, `${pathname} is empty`);
+  }
+});
+
 test("live protected routes enforce auth redirects and legacy URLs redirect cleanly", async () => {
   for (const staffPath of ["/dashboard", "/reports", "/admin"]) {
     const res = await fetch(`${LIVE_URL}${staffPath}`, { redirect: "manual" });
