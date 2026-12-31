@@ -259,8 +259,8 @@ Other checks:
 
 ## 8. What is left
 
-- The live site still has V1 to V5 until the branch is merged and deployed. After that, a passive
-  scan of the beta should show no CSP or `X-Powered-By` alert.
+- The fixes for V1 to V5 were merged after this scan and are live. `npm run test:live` checks the CSP,
+  the missing `X-Powered-By`, the redirects and the refused foreign `Origin` on the beta every day.
 - The DOM XSS rule was skipped. The next run needs Firefox (or ZAP's Chrome option) installed.
 - ZAP can't fill the report form with a real photo on its own. A scan script that sends a valid
   image with each payload would let it fuzz that route as deeply as the others.

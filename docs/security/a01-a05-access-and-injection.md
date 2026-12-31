@@ -26,14 +26,15 @@ visitor gets the reporter's id or exact location, or a citizen marks their own r
   `app.citizen_id`, `app.is_staff`, `app.public_details`. Rejected reports never reach the public,
   photos only reach the reporter and staff (or the public while `PUBLIC_DETAILS` is on).
 - The app does not fetch URLs supplied by users, so there is no request forgery path. The only
-  outgoing calls go to fixed hosts (Have I Been Pwned, the mail server).
+  outgoing calls go to fixed hosts (Have I Been Pwned, the mail server, and Google, Facebook and
+  GitHub for social sign in).
 
 **Gaps found and fixed.**
 1. Policies work on rows, not columns. For an open report, the anonymous identity could read
    every column, `citizen_id` and the encrypted exact location included. Nothing used them, but
    one careless `select *` in a public query would have exposed them. Anonymous reads (the public
    map and the duplicate check) now switch to a role `app_public` with `set local role`. It can
-   select seven columns of `reports` and nothing else, so asking it for the reporter fails with
+   select eight columns of `reports` and nothing else, so asking it for the reporter fails with
    "permission denied".
 2. The insert policy checked who the reporter was, but not the status or the group. A request
    that reached the database with `status = 'rezolvat'` or a `duplicate_of` would have been saved.
@@ -72,8 +73,8 @@ database side, one string concatenated into a query would bypass every access ru
 - Photos are decoded and re encoded on the server, so a file that is really a script or an SVG
   never reaches a browser as is (details in the A06 part).
 
-**What is still open.** A Content Security Policy would make the browser refuse inline scripts
-even if one slipped through. It is planned, see the A02 part.
+**Behind all this.** A Content Security Policy makes the browser refuse inline scripts even if one
+slips through. It came with the ZAP scan (`src/server/security/csp.ts`).
 
 ## Requirements
 
