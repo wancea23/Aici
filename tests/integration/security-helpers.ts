@@ -89,6 +89,22 @@ export async function newReport(citizenId: string | null, status = "nou", text =
   return id;
 }
 
+// While run() goes on, the database refuses one kind of write, like a connection lost at that
+// moment. what: "insert on staff_sessions", when: a condition on the new or old row.
+export async function refusing(what: string, when: string, run: () => Promise<void>) {
+  const { default: sql } = await loadOwner();
+  await sql.unsafe(`
+    create or replace function test_refuse() returns trigger language plpgsql as
+      $$ begin raise exception 'refused by the test'; end $$;
+    create trigger test_refuse before ${what} for each row when (${when}) execute function test_refuse();
+  `);
+  try {
+    await run();
+  } finally {
+    await sql`drop function test_refuse cascade`;
+  }
+}
+
 type Options = { method?: string; body?: unknown; cookie?: string; ip?: string; headers?: Record<string, string> };
 
 // Like the site's own pages do it: same Origin, JSON body. Redirects are not followed.

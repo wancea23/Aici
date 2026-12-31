@@ -22,14 +22,14 @@ export type Session = {
 
 export type SessionResult = { session: Session; user: StaffUser };
 
-type Db = typeof sql;
-
 const IDLE_SEC = 30 * 60;
 const ABSOLUTE_SEC = 12 * 60 * 60;
 
 const tokenShape = /^[A-Za-z0-9_-]{43}$/;
 
-async function insertSession(db: Db, userId: string, client: ClientInfo, keepExpiresAt?: Date) {
+// Saves the session and returns what gives the browser its cookie. Inside a transaction (db)
+// that has to wait for the commit, or the browser could hold a cookie of a session nobody saved.
+async function insertSession(db: typeof sql, userId: string, client: ClientInfo, keepExpiresAt?: Date) {
   const { token, hash } = newToken();
   const [row] = await db<{ expires_at: Date }[]>`
     with t as (
@@ -41,7 +41,7 @@ async function insertSession(db: Db, userId: string, client: ClientInfo, keepExp
     from t
     returning expires_at
   `;
-  return { token, expiresAt: new Date(row.expires_at) };
+  return () => setSessionCookie(token, new Date(row.expires_at));
 }
 
 async function setSessionCookie(token: string, expiresAt: Date) {
@@ -68,30 +68,31 @@ export async function clearSessionCookie() {
 }
 
 // After a correct password. Old expired rows of the same user are cleared on the way.
-export async function startSession(userId: string, client: ClientInfo) {
-  await sql`
+export async function openSession(userId: string, client: ClientInfo, db = sql) {
+  await db`
     delete from staff_sessions
     where user_id = ${userId} and (expires_at <= now() or idle_expires_at <= now())
   `;
-  const { token, expiresAt } = await insertSession(sql, userId, client);
-  await setSessionCookie(token, expiresAt);
+  return insertSession(db, userId, client);
+}
+
+export async function startSession(userId: string, client: ClientInfo) {
+  const giveCookie = await openSession(userId, client);
+  await giveCookie();
 }
 
 // After a password change: every other device is signed out and this one gets a fresh
-// token, without stretching the 12 hour limit.
-export async function replaceAllSessions(userId: string, client: ClientInfo, keepExpiresAt: Date) {
-  const { token, expiresAt } = await sql.begin(async (tx) => {
-    await tx`delete from staff_sessions where user_id = ${userId}`;
-    return insertSession(tx as unknown as Db, userId, client, keepExpiresAt);
-  });
-  await setSessionCookie(token, expiresAt);
+// token, without stretching the 12 hour limit. Part of the transaction that saves the password.
+export async function replaceAllSessions(tx: typeof sql, userId: string, client: ClientInfo, keepExpiresAt: Date) {
+  await tx`delete from staff_sessions where user_id = ${userId}`;
+  return insertSession(tx, userId, client, keepExpiresAt);
 }
 
 // After two-step sign in is turned on: devices that got in with only the password are signed
 // out, this one stays.
-export async function endOtherStaffSessions(userId: string) {
+export async function endOtherStaffSessions(userId: string, db = sql) {
   const token = (await cookies()).get(SESSION_COOKIE)?.value ?? "";
-  await sql`delete from staff_sessions where user_id = ${userId} and token_hash <> ${sha256(token)}`;
+  await db`delete from staff_sessions where user_id = ${userId} and token_hash <> ${sha256(token)}`;
 }
 
 export async function deleteCurrentSession() {

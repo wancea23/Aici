@@ -1,4 +1,5 @@
 import { z } from "zod";
+import sql from "@/server/db/owner";
 import { sameOrigin } from "@/server/security/csrf";
 import { clientInfo } from "@/server/http/request";
 import { fail, json, tooMany } from "@/server/http/responses";
@@ -45,10 +46,17 @@ async function handlePost(req: Request) {
   const problem = await validateNewPassword(password, user.email);
   if (problem) return fail(400, problem);
 
-  await changePassword(user.id, await hashPassword(password));
-  await replaceAllSessions(user.id, client, auth.session.expiresAt);
-  await clearLimit(rules.password, limitKey);
-  await audit({ actorId: user.id, action: "auth.password.changed", status: "success", client });
+  // The slow hash comes first, so the transaction stays short. In it the new password, the other
+  // devices signed out and the log line are saved together or not at all: with separate steps an
+  // error in between answered "try again" although the password was already the new one.
+  const hash = await hashPassword(password);
+  const giveCookie = await sql.begin(async (tx) => {
+    await changePassword(tx, user.id, hash);
+    await clearLimit(rules.password, limitKey, tx);
+    await audit({ actorId: user.id, action: "auth.password.changed", status: "success", client }, tx);
+    return replaceAllSessions(tx, user.id, client, auth.session.expiresAt);
+  });
+  await giveCookie();
 
   return json({ next: "/dashboard" });
 }

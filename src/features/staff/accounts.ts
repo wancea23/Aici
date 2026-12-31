@@ -142,8 +142,14 @@ export async function redeemReset(tokenId: string, userId: string, passwordHash:
   });
 }
 
-export async function changePassword(userId: string, passwordHash: string) {
-  await sql`
+// Part of the transaction that also replaces the sessions. A reset link an admin made earlier may
+// be in the wrong hands, which can be the very reason for the change, so it stops working too.
+export async function changePassword(tx: typeof sql, userId: string, passwordHash: string) {
+  await tx`
+    update staff_credential_tokens set consumed_at = now()
+    where user_id = ${userId} and token_type = 'password_reset' and consumed_at is null
+  `;
+  await tx`
     update staff_users
     set password_hash = ${passwordHash}, force_password_reset = false,
         password_changed_at = now(), updated_at = now()

@@ -13,10 +13,11 @@ type AuditEntry = {
   details?: Record<string, unknown>;
 };
 
-// A failed log write is reported but never blocks the action itself.
-export async function audit(entry: AuditEntry) {
+// A failed log write is reported but never blocks the action itself. Given a transaction as db,
+// the line is part of that change instead: the error goes on and undoes all of it.
+export async function audit(entry: AuditEntry, db = sql) {
   try {
-    await sql`
+    await db`
       insert into staff_audit_log (actor_id, action, target_type, target_id, status, ip, user_agent, details)
       values (
         ${entry.actorId ?? null}, ${entry.action}, ${entry.targetType ?? null}, ${entry.targetId ?? null},
@@ -25,6 +26,7 @@ export async function audit(entry: AuditEntry) {
       )
     `;
   } catch (err) {
+    if (db !== sql) throw err;
     console.error("audit write failed", entry.action, err);
   }
 }

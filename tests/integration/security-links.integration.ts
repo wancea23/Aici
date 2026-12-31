@@ -116,6 +116,18 @@ test("staff links: 48 hours and 15 minutes, once, each only for its own purpose"
   assert.equal(password_hash, "hash-one");
 });
 
+test("a staff member who changes the password also turns off a reset link made before", async () => {
+  const { createResetLink } = await loadStaff();
+  const admin = await newStaff("admin");
+  const user = await newStaff("operator", PASSWORD);
+  const { cookie } = await newStaffSession(user.id);
+  const token = await createResetLink(user.id, user.email, admin.id);
+
+  assert.equal((await call("/api/auth/password", { body: { current: PASSWORD, password: `${PASSWORD} 2` }, cookie })).status, 200);
+  const late = await call("/api/auth/reset", { body: { token, password: `${PASSWORD} 3` } });
+  assert.equal(late.status, 400, "whoever holds the old link gets nothing");
+});
+
 // Needs the internet: the server looks the password up at Have I Been Pwned. If the service is
 // down the answer is 400 as well, so this can't fail for that reason.
 test("a leaked password is refused on every form that sets one", async () => {

@@ -1,7 +1,7 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  BASE_URL, PASSWORD, call, citizenCookie, loadOwner, loadTokens, newCitizen, newCitizenSession, newStaff, newStaffSession, staffCookie, testIp,
+  BASE_URL, PASSWORD, call, citizenCookie, loadOwner, loadTokens, newCitizen, newCitizenSession, newStaff, newStaffSession, refusing, staffCookie, testIp,
 } from "./security-helpers";
 
 after(async () => {
@@ -124,6 +124,30 @@ test("staff change their password only with the current one, and other devices a
   for (const old of [here, elsewhere]) assert.equal((await call("/api/reports", { cookie: old.cookie })).status, 401);
   const renewed = readCookie(res.headers, "aici_session");
   assert.equal((await call("/api/reports", { cookie: staffCookie(renewed.value) })).status, 200, "this device goes on with a new token");
+});
+
+test("a staff password change that fails on the way changes nothing, and works the second time", async () => {
+  const { default: sql } = await loadOwner();
+  const user = await newStaff("operator", PASSWORD);
+  const here = await newStaffSession(user.id);
+  const elsewhere = await newStaffSession(user.id);
+  const change = () =>
+    call("/api/auth/password", { body: { current: PASSWORD, password: `parola noua ${here.hash.slice(0, 24)}` }, cookie: here.cookie });
+  const hashNow = async () => (await sql`select password_hash from staff_users where id = ${user.id}`)[0].password_hash;
+  const before = await hashNow();
+
+  await refusing("insert on staff_sessions", `new.user_id = '${user.id}'`, async () => {
+    const res = await change();
+    assert.equal(res.status, 500);
+    assert.equal(res.headers.getSetCookie().length, 0, "the browser keeps the cookie that still works");
+  });
+  assert.equal(await hashNow(), before, "the old password stays");
+  for (const old of [here, elsewhere]) assert.equal((await call("/api/reports", { cookie: old.cookie })).status, 200);
+
+  const again = await change();
+  assert.equal(again.status, 200, again.text);
+  const lines = await sql`select id from staff_audit_log where actor_id = ${user.id} and action = 'auth.password.changed' and status = 'success'`;
+  assert.equal(lines.length, 1, "one change, one line in the log");
 });
 
 test("after signing in the visitor stays on this site", async () => {
