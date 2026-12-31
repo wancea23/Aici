@@ -1,7 +1,9 @@
-import sharp from "sharp";
+import { availableParallelism } from "node:os";
+import sharp, { type Metadata } from "sharp";
 import { buildFaceOverlays, detectFacesRaw } from "@/features/photos/face-blur";
 import { buildPlateOverlays, detectPlatesRaw } from "@/features/photos/plate-blur";
 import type { RawImage } from "@/features/photos/ort";
+import { createQueue } from "@/features/photos/queue";
 
 const allowed = new Set(["jpeg", "png", "webp"]);
 
@@ -26,15 +28,41 @@ export function looksLikeImage(buf: Buffer): boolean {
 // photos to 1600 px before sending anyway.
 const MAX_PIXELS = 65_000_000;
 
+// Pixels are not the whole story: with 16 bits per colour, a fourth channel or interlacing the
+// same 65 megapixels need up to five times the memory. A 754 KB file took 985 MB. A plain
+// 65 megapixel photo opens to 195 MB, so this still lets every phone camera through.
+const MAX_DECODED_BYTES = 200_000_000;
+
+type Shape = Pick<Metadata, "width" | "height" | "channels" | "depth" | "isProgressive">;
+
+// About how much memory the opened picture needs, worked out from the header alone.
+export function decodedBytes({ width, height, channels, depth, isProgressive }: Shape): number {
+  const bytesPerColour = depth === "uchar" || depth === "char" ? 1 : depth === "ushort" || depth === "short" ? 2 : 8;
+  // Interlaced and progressive files are read in several passes, kept in memory until the last one.
+  const passes = isProgressive ? 2 : 1;
+  return width * height * channels * bytesPerColour * passes;
+}
+
+// Each photo being cleaned holds its opened picture in memory, so only a few are worked on at the
+// same time. The others wait: a photo takes well under a second.
+const inLine = createQueue(Math.min(2, availableParallelism()), 20);
+
 // Re encodes the photo into a fresh webp, blurring any faces and license plates found in it
 // along the way. This also applies the orientation flag to the pixels and drops EXIF, GPS and
 // anything else hidden in the original file.
-export async function cleanPhoto(input: Buffer): Promise<Buffer> {
+export function cleanPhoto(input: Buffer): Promise<Buffer> {
+  return inLine(() => clean(input));
+}
+
+async function clean(input: Buffer): Promise<Buffer> {
   const image = sharp(input, { failOn: "error", limitInputPixels: MAX_PIXELS });
   const meta = await image.metadata();
 
   if (!meta.format || !allowed.has(meta.format)) {
     throw new Error("unsupported image");
+  }
+  if (decodedBytes(meta) > MAX_DECODED_BYTES) {
+    throw new Error("the picture needs too much memory");
   }
 
   // Decode, orient, and cap to 1600px ONCE into a raw RGB buffer shared by both detectors and
