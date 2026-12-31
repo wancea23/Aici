@@ -168,7 +168,7 @@ function StatusForm({ report }: { report: Report }) {
     const res = await fetch(`/api/reports/${report.id}/status`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ status, note }),
+      body: JSON.stringify({ status, note, from: report.status }),
     }).catch(() => null);
 
     if (res?.status === 401) {

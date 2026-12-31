@@ -1,6 +1,7 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { createServer, type AddressInfo } from "node:net";
 import { join } from "node:path";
 import { BASE_URL, ORIGIN, call, loadCrypto, loadOwner, newCitizen, newCitizenSession, newReport, newStaff, newStaffSession, testIp } from "./security-helpers";
@@ -36,6 +37,63 @@ test("a status change: a reason for a rejection, an encrypted message, a line in
   const [log] = await sql`select actor_id, action, details::text as details from staff_audit_log where target_id = ${id}`;
   assert.deepEqual([log?.actor_id, log?.action], [operator.id, "report.status_changed"]);
   assert.ok(!log.details.includes("Popescu"), "the log says there was a message, never what it said");
+});
+
+test("a page opened before a colleague's change can't undo it", async () => {
+  const { default: sql } = await loadOwner();
+  const colleague = await newStaffSession((await newStaff("operator")).id);
+  const late = await newStaffSession((await newStaff("operator")).id);
+  const id = await newReport(null);
+  const change = (cookie: string, body: unknown) => call(`/api/reports/${id}/status`, { method: "PATCH", body, cookie });
+  const history = async () => (await sql`select status from report_events where report_id = ${id} order by created_at`).map((e) => e.status);
+
+  assert.equal((await change(colleague.cookie, { status: "rezolvat", from: "nou" })).status, 200);
+  // the other page still shows Nou and its operator only writes a message
+  const refused = await change(late.cookie, { status: "nou", from: "nou", note: "Verificam" });
+  assert.equal(refused.status, 409);
+  assert.equal(refused.data.status, "rezolvat", "the answer says what the status is now");
+  assert.match(String(refused.data.error), /„Rezolvat”/);
+  assert.deepEqual(await history(), ["rezolvat"]);
+  assert.equal((await change(late.cookie, { status: "rezolvat", from: "rezolvat", note: "Verificam" })).status, 200);
+
+  // A page from before the form sent `from`: it can't undo anything either, but a message still goes.
+  const old = await change(late.cookie, { status: "nou", note: "Verificam" });
+  assert.equal(old.status, 409);
+  assert.match(String(old.data.error), /reîncarcă pagina/);
+  assert.equal((await change(late.cookie, { status: "rezolvat", note: "Verificam" })).status, 200);
+  assert.deepEqual(await history(), ["rezolvat", "rezolvat", "rezolvat"]);
+});
+
+test("a save sent again because its answer got lost is written once", async () => {
+  const { default: sql } = await loadOwner();
+  const { cookie } = await newStaffSession((await newStaff("operator")).id);
+  const id = await newReport(null);
+  const body = { status: "in_lucru", from: "nou", note: "Echipa vine marti", saveId: randomUUID().toUpperCase() };
+  const send = () => call(`/api/reports/${id}/status`, { method: "PATCH", body, cookie });
+
+  const together = await Promise.all([send(), send()]);
+  assert.deepEqual([...together, await send()].map((res) => res.status), [200, 200, 200]);
+  const events = await sql`select id, note from report_events where report_id = ${id}`;
+  assert.equal(events.length, 1);
+  const { decryptText } = await loadCrypto();
+  assert.equal(decryptText(events[0].note, `event:${events[0].id}:note`), body.note);
+});
+
+test("a change that waited for a colleague's comes after it in the history", async () => {
+  const { default: sql } = await loadOwner();
+  const { cookie } = await newStaffSession((await newStaff("operator")).id);
+  const id = await newReport(null);
+  let waiting: ReturnType<typeof call>;
+  let colleagueDone: Date;
+  await sql.begin(async (tx) => {
+    await tx`select 1 from reports where id = ${id} for update`;
+    waiting = call(`/api/reports/${id}/status`, { method: "PATCH", body: { status: "in_lucru", from: "nou" }, cookie });
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    [{ at: colleagueDone }] = await tx`select clock_timestamp() as at`;
+  });
+  assert.equal((await waiting!).status, 200);
+  const [event] = await sql`select created_at from report_events where report_id = ${id}`;
+  assert.ok(event.created_at >= colleagueDone!, "written with the time it was saved, not the time it started waiting");
 });
 
 test("the panel opens any page and filter from its address, and a page past the end is the last one", async () => {

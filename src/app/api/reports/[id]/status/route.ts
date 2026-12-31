@@ -36,7 +36,7 @@ async function handlePatch(
     const noteIssue = parsed.error.issues.find((issue) => issue.path[0] === "note");
     return fail(400, noteIssue?.message ?? "status invalid");
   }
-  const { status, note } = parsed.data;
+  const { status, note, from, saveId } = parsed.data;
 
   // A group changes together: its first report and the ones grouped under it. Every report
   // whose status changes, or that gets a message, gets a line in its history. requireStaffApi
@@ -55,30 +55,51 @@ async function handlePatch(
       order by created_at
       for update
     `;
+    const answer = { id: root.id as string, from: root.status as Status, touched: [] as GroupRow[], conflict: false };
+
+    // The same save sent again because its answer got lost: it is already in the history.
+    if (saveId) {
+      const [saved] = await tx`
+        select 1 from report_events where id = ${saveId} and report_id in ${tx(group.map((r) => r.id))}
+      `;
+      if (saved) return answer;
+    }
+
+    // The status the operator saw must still be the real one, or an old page would undo a colleague's
+    // work. A page opened before the form sent it may still add a message or change a new report.
+    const seen = from ?? (status === root.status ? status : "nou");
+    if (root.status !== seen) return { ...answer, conflict: true };
+
     const touched = group.filter((r) => r.status !== status || note !== "");
     if (touched.length > 0) {
       await tx`
         update reports set status = ${status}
         where (id = ${root.id} or duplicate_of = ${root.id}) and status <> ${status}
       `;
-      const events = touched.map((r) => {
-        const eventId = randomUUID();
-        return {
-          id: eventId,
-          report_id: r.id,
-          status,
-          previous_status: r.status,
-          note: note ? encryptText(note, `event:${eventId}:note`) : null,
-          staff_id: auth.user.id,
-        };
-      });
-      await tx`insert into report_events ${tx(events)}`;
+      for (const [i, r] of touched.entries()) {
+        const eventId = i === 0 && saveId ? saveId : randomUUID();
+        // clock_timestamp() is the moment of this insert. now() is when the transaction started, before
+        // it waited for a colleague's, and could put the two lines in the wrong order.
+        await tx`
+          insert into report_events (id, report_id, status, previous_status, note, staff_id, created_at)
+          values (${eventId}, ${r.id}, ${status}, ${r.status},
+                  ${note ? encryptText(note, `event:${eventId}:note`) : null}, ${auth.user.id}, clock_timestamp())
+        `;
+      }
     }
-    return { id: root.id as string, from: root.status as string, touched };
+    return { ...answer, touched };
   });
 
   if (!result) {
     return fail(404, "sesizare inexistentă");
+  }
+  if (result.conflict) {
+    return fail(
+      409,
+      `Statusul a fost schimbat între timp în „${statusLabels[result.from]}”. Nu s-a salvat nimic. ` +
+        (from ? "Verifică și salvează din nou." : "Copiază mesajul și reîncarcă pagina."),
+      { status: result.from }
+    );
   }
   if (result.touched.length === 0) {
     return json({ ok: true });
@@ -116,7 +137,10 @@ async function handlePatch(
         const to = emails.get(citizenId);
         if (!to) continue;
         try {
-          if ((await countAttempt(rules.statusMail, citizenId)) > rules.statusMail.max) continue;
+          if ((await countAttempt(rules.statusMail, citizenId)) > rules.statusMail.max) {
+            console.error("status email skipped, this citizen reached the hourly limit", report.id);
+            continue;
+          }
           await sendMail(
             statusMail(
               to,
