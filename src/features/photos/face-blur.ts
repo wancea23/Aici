@@ -24,7 +24,11 @@ const PAD_FACTOR = 0.08;
 let sessionPromise: Promise<ort.InferenceSession> | null = null;
 
 function loadModel(): Promise<ort.InferenceSession> {
-  sessionPromise ??= createOnnxSession(MODEL_PATH);
+  // A failed load is forgotten, so the next photo tries again instead of failing until a restart.
+  sessionPromise ??= createOnnxSession(MODEL_PATH).catch((err) => {
+    sessionPromise = null;
+    throw err;
+  });
   return sessionPromise;
 }
 
