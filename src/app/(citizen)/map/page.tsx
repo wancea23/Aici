@@ -8,7 +8,11 @@ import PublicMap from "@/features/map/PublicMap";
 import { cachedPublicReports, PUBLIC_LIMIT } from "@/features/reports/queries";
 import { publicDetails } from "@/server/env";
 
-export const metadata: Metadata = { title: "Harta sesizărilor" };
+export const metadata: Metadata = {
+  title: "Harta sesizărilor",
+  description:
+    "Problemele din oraș raportate de oameni, pe hartă: ce e nou, ce e în lucru și ce s-a rezolvat.",
+};
 export const dynamic = "force-dynamic";
 
 // Open to everyone, no account needed.
