@@ -1,7 +1,7 @@
 import "server-only";
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import { availableParallelism } from "node:os";
-import { hash, parseOptions, verify } from "@node-rs/argon2";
+import { hash, parseOptions, verify, type Options } from "@node-rs/argon2";
 import { serverEnv } from "@/server/env";
 import { citizenPasswordChecks } from "@/features/citizens/password-rules";
 
@@ -108,8 +108,9 @@ async function limited<T>(task: () => Promise<T>): Promise<T> {
   }
 }
 
-export function hashPassword(password: string) {
-  return limited(() => hash(peppered(password), ARGON));
+// The app always uses ARGON. Only a test gives other settings, to get the hash of an older version.
+export function hashPassword(password: string, settings: Options = ARGON) {
+  return limited(() => hash(peppered(password), settings));
 }
 
 // A malformed stored hash counts as a wrong password instead of a crash.

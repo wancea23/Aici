@@ -1,6 +1,6 @@
 import "server-only";
 import { randomUUID } from "node:crypto";
-import sql from "@/server/db/owner";
+import sql, { type Db } from "@/server/db/owner";
 import { newToken, sha256 } from "@/server/security/tokens";
 import { audit } from "@/server/security/audit";
 import { decryptText, emailIndex, encryptText } from "@/server/security/crypto";
@@ -105,8 +105,8 @@ export async function citizenEmails(ids: string[]): Promise<Map<string, string>>
   return new Map(rows.map((r) => [r.id, decryptText(r.email, `citizen:${r.id}:email`)]));
 }
 
-export async function rehashCitizenPassword(id: string, passwordHash: string) {
-  await sql`update citizen_users set password_hash = ${passwordHash}, updated_at = now() where id = ${id}`;
+export async function rehashCitizenPassword(id: string, passwordHash: string, db: Db = sql) {
+  await db`update citizen_users set password_hash = ${passwordHash}, updated_at = now() where id = ${id}`;
 }
 
 // From the c5 research: a reset link lasts 15 minutes and works once.

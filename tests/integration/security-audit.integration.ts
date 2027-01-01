@@ -1,5 +1,6 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
+import { format } from "node:util";
 import { PASSWORD, call, loadOwner, newCitizen, newCitizenSession, newStaff, newStaffSession, testIp } from "./security-helpers";
 
 after(async () => {
@@ -38,6 +39,17 @@ test("sign ins, password changes and admin actions of staff leave a line, with t
   }
   assert.ok(mine.ips.every((x) => x === ip), "staff lines keep the address they came from");
   assert.ok((await linesOf(admin.id)).lines.includes("staff.invited success"));
+});
+
+test("a line the database refuses is reported in the server log without what it holds", async (t) => {
+  const { audit } = await import("../../src/server/security/audit");
+  const print = t.mock.method(console, "error", () => {});
+  const holds = { ip: "203.0.113.77", userAgent: "TestBrowser/1.0", email: "ana@example.test" };
+  // no such status: the error of the database repeats the whole row
+  await audit({ action: "test.refused", status: "maybe" as "failure", client: holds, details: { email: holds.email } });
+  const printed = format(...print.mock.calls[0].arguments);
+  for (const value of Object.values(holds)) assert.ok(!printed.includes(value), value);
+  assert.match(printed, /audit write failed test\.refused .*23514/);
 });
 
 test("export, reset and deletion by a citizen leave a line, without the address", async () => {

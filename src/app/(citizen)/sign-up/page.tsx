@@ -44,11 +44,11 @@ export default async function RegisterPage() {
             <span className="inline-flex items-center rounded-full bg-secondary-container px-2.5 py-1 font-label-md text-label-md text-on-secondary-fixed">
               Aici · Sesizări civice Chișinău
             </span>
-            <h1 className="mt-space-md font-headline-lg text-headline-lg text-on-surface">
+            <p className="mt-space-md font-headline-lg text-headline-lg text-on-surface">
               Vocea ta schimbă Chișinăul.
               <br />
               Creează un cont civic.
-            </h1>
+            </p>
             <p className="mt-space-sm font-body-md text-body-md text-on-surface-variant">
               Fiecare groapă semnalată, fiecare felinar reparat începe cu un cetățean implicat.
             </p>
@@ -70,7 +70,7 @@ export default async function RegisterPage() {
         {/* Form panel */}
         <div className="flex flex-col p-space-lg lg:p-space-xl">
           <div className="mb-space-lg flex items-center justify-between gap-space-sm">
-            <h2 className="font-headline-lg-mobile text-headline-lg-mobile text-on-surface">Creează cont</h2>
+            <h1 className="font-headline-lg-mobile text-headline-lg-mobile text-on-surface">Creează cont</h1>
           </div>
           <p className="-mt-space-md mb-space-lg font-body-sm text-body-sm text-on-surface-variant">
             Îți trimitem un link pe email ca să confirmi adresa. Ai deja cont?{" "}

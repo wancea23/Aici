@@ -1,6 +1,6 @@
 import "server-only";
 import { cookies } from "next/headers";
-import sql from "@/server/db/owner";
+import sql, { type Db } from "@/server/db/owner";
 import { challengeCookie } from "@/server/security/cookie";
 import { newToken, sha256 } from "@/server/security/tokens";
 import type { AccountKind } from "@/features/two-factor/store";
@@ -21,14 +21,27 @@ async function setCookie(kind: AccountKind, value: string, maxAge: number) {
   });
 }
 
-export async function startLoginChallenge(kind: AccountKind, userId: string) {
+// Saves the step and returns what gives the browser its cookie. Inside a transaction (db) that has
+// to wait for the commit.
+export async function openLoginChallenge(kind: AccountKind, userId: string, db: Db = sql) {
   const { token, hash } = newToken();
-  await sql`delete from login_challenges where expires_at <= now()`;
-  await sql`
+  // Old rows of everybody. One that another request is using right now stays for the next time:
+  // this runs while an account is locked, and waiting for a second one could end in a deadlock.
+  await db`
+    delete from login_challenges where id in (
+      select id from login_challenges where expires_at <= now() for update skip locked
+    )
+  `;
+  await db`
     insert into login_challenges (token_hash, account_type, user_id, expires_at)
     values (${hash}, ${kind}, ${userId}, now() + ${CHALLENGE_SEC}::int * interval '1 second')
   `;
-  await setCookie(kind, token, CHALLENGE_SEC);
+  return () => setCookie(kind, token, CHALLENGE_SEC);
+}
+
+export async function startLoginChallenge(kind: AccountKind, userId: string) {
+  const giveCookie = await openLoginChallenge(kind, userId);
+  await giveCookie();
 }
 
 export async function currentLoginChallenge(kind: AccountKind): Promise<{ id: string; userId: string } | null> {
@@ -42,8 +55,13 @@ export async function currentLoginChallenge(kind: AccountKind): Promise<{ id: st
 }
 
 // Works once: of two requests with right codes, only the one that deletes the row goes on.
-export async function finishLoginChallenge(kind: AccountKind, id: string) {
-  const [row] = await sql`delete from login_challenges where id = ${id} and expires_at > now() returning id`;
-  await setCookie(kind, "", 0);
+// Inside a transaction (tx) the cookie stays, the caller clears it after the commit.
+export async function finishLoginChallenge(kind: AccountKind, id: string, tx?: Db) {
+  const [row] = await (tx ?? sql)`delete from login_challenges where id = ${id} and expires_at > now() returning id`;
+  if (!tx) await clearLoginChallenge(kind);
   return Boolean(row);
+}
+
+export async function clearLoginChallenge(kind: AccountKind) {
+  await setCookie(kind, "", 0);
 }

@@ -1,7 +1,8 @@
 import "server-only";
-import sql from "@/server/db/owner";
+import sql, { type Db } from "@/server/db/owner";
+import { appUrl } from "@/server/mail";
 import { newToken, sha256 } from "@/server/security/tokens";
-import type { Role } from "@/features/staff/session";
+import { endAllStaffSessions, type Role } from "@/features/staff/session";
 
 // From the c5 research: invitations last 48 hours, reset links 15 minutes.
 const INVITE_HOURS = 48;
@@ -34,8 +35,8 @@ export async function findStaffByEmail(email: string): Promise<StaffAccount | nu
   return row ?? null;
 }
 
-export async function findStaffById(id: string): Promise<StaffAccount | null> {
-  const [row] = await sql<StaffAccount[]>`
+export async function findStaffById(id: string, db: Db = sql): Promise<StaffAccount | null> {
+  const [row] = await db<StaffAccount[]>`
     select id, email, password_hash, role, is_active, force_password_reset,
            totp_enabled_at is not null as two_factor
     from staff_users where id = ${id}
@@ -137,18 +138,28 @@ export async function redeemReset(tokenId: string, userId: string, passwordHash:
           password_changed_at = now(), updated_at = now()
       where id = ${userId}
     `;
-    await tx`delete from staff_sessions where user_id = ${userId}`;
+    await endAllStaffSessions(tx, userId);
     return true;
   });
 }
 
-export async function changePassword(userId: string, passwordHash: string) {
-  await sql`
+// Part of the transaction that also replaces the sessions. A reset link an admin made earlier may
+// be in the wrong hands, which can be the very reason for the change, so it stops working too.
+// False when the account no longer has the password that was checked, or was turned off: a reset
+// saved in the meantime must not be overwritten by somebody who only knows the old password.
+export async function changePassword(tx: Db, userId: string, checkedHash: string, passwordHash: string) {
+  await tx`
+    update staff_credential_tokens set consumed_at = now()
+    where user_id = ${userId} and token_type = 'password_reset' and consumed_at is null
+  `;
+  const [changed] = await tx`
     update staff_users
     set password_hash = ${passwordHash}, force_password_reset = false,
         password_changed_at = now(), updated_at = now()
-    where id = ${userId}
+    where id = ${userId} and password_hash = ${checkedHash} and is_active
+    returning id
   `;
+  return Boolean(changed);
 }
 
 export type StaffAction = "deactivate" | "reactivate" | "role" | "force_reset" | "reset_2fa";
@@ -161,7 +172,7 @@ export async function applyStaffAction(userId: string, action: StaffAction, role
     // in the same moment. The lock makes the second one wait and then count again.
     if (action === "deactivate" || (action === "role" && role !== "admin")) {
       const admins = await tx`
-        select id from staff_users where role = 'admin' and is_active order by id for update
+        select id from staff_users where role = 'admin' and is_active order by id for no key update
       `;
       if (admins.length > 0 && admins.every((admin) => admin.id === userId)) return false;
     }
@@ -189,9 +200,7 @@ export async function applyStaffAction(userId: string, action: StaffAction, role
         `;
         break;
     }
-    if (action !== "reactivate") {
-      await tx`delete from staff_sessions where user_id = ${userId}`;
-    }
+    if (action !== "reactivate") await endAllStaffSessions(tx, userId);
     return true;
   });
 }
@@ -261,8 +270,10 @@ export async function listAudit(limit = 100): Promise<AuditItem[]> {
   }));
 }
 
+// Like the links in emails these start from APP_URL. The address in the request can be an internal
+// one, "localhost" for example, that opens nothing on the other person's computer.
 export function linkFor(req: Request, path: string, token: string) {
-  const url = new URL(path, req.url);
+  const url = new URL(path, appUrl(req) ?? req.url);
   url.searchParams.set("token", token);
   return url.toString();
 }

@@ -51,7 +51,7 @@ export default function RegisterForm() {
     return (
       <div className="space-y-3 font-body-sm text-body-sm text-on-surface-variant">
         <p className="rounded-lg bg-primary/10 p-space-md text-primary">
-          Ți-am trimis un link la <span className="break-all font-medium">{sentTo}</span>.
+          Îți trimitem un link la <span className="break-all font-medium">{sentTo}</span>.
         </p>
         <p>Deschide-l în 24 de ore ca să confirmi contul.</p>
         <p className="font-body-sm text-body-sm text-outline">
@@ -87,12 +87,9 @@ export default function RegisterForm() {
       </div>
 
       <div className="flex flex-col gap-1.5">
-        <div className="flex items-center justify-between">
-          <label htmlFor="new-password" className={labelClass}>
-            Parola
-          </label>
-          <span className="font-label-md text-label-md text-primary">Parolă puternică</span>
-        </div>
+        <label htmlFor="new-password" className={labelClass}>
+          Parola
+        </label>
         <div className="relative flex items-center">
           <Icon node={Lock} className="pointer-events-none absolute left-3 h-4 w-4 text-outline" />
           <input

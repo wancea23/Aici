@@ -19,6 +19,13 @@ export function appUrl(req: Request): string | null {
   return process.env.NODE_ENV === "production" ? null : new URL(req.url).origin;
 }
 
+// Only these three go on to the server log. The rest of the error repeats the answer of the mail
+// server, and that often names the address of the person the mail was for.
+function mailProblem(err: unknown) {
+  const { code, command, responseCode } = (err ?? {}) as { code?: string; command?: string; responseCode?: number };
+  return new Error(`mail not sent: ${[code, command, responseCode].filter(Boolean).join(" ") || "no code"}`);
+}
+
 export async function sendMail(mail: Mail) {
   const env = mailEnv();
   if (!env.SMTP_HOST) {
@@ -34,7 +41,11 @@ export async function sendMail(mail: Mail) {
     requireTLS: true,
     auth: env.SMTP_USER ? { user: env.SMTP_USER, pass: env.SMTP_PASS ?? "" } : undefined,
   });
-  await transport.sendMail({ from: env.MAIL_FROM ?? env.SMTP_USER, ...mail });
+  try {
+    await transport.sendMail({ from: env.MAIL_FROM ?? env.SMTP_USER, ...mail });
+  } catch (err) {
+    throw mailProblem(err);
+  }
 }
 
 export function signupMail(email: string, link: string): Mail {
