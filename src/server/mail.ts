@@ -36,6 +36,11 @@ export async function sendMail(mail: Mail) {
   transport ??= nodemailer.createTransport({
     host: env.SMTP_HOST,
     port: env.SMTP_PORT,
+    // without these a mail server that goes silent holds the mail for 10 minutes, and the log
+    // says nothing until then
+    connectionTimeout: 10_000,
+    greetingTimeout: 10_000,
+    socketTimeout: 20_000,
     // port 465 starts with TLS, any other port has to switch to it with STARTTLS or give up
     secure: env.SMTP_PORT === 465,
     requireTLS: true,

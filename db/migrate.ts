@@ -1,6 +1,7 @@
 // Brings an existing database up to date with this version of the app. Safe to run twice.
 //   npm run db:migrate
 // Run it once everyone is on this version: older code can't read encrypted reports.
+import { setTimeout as sleep } from "node:timers/promises";
 import postgres, { type TransactionSql } from "postgres";
 import { poolOptions } from "@/server/db/options";
 import { decryptBytes, encryptBytes, encryptText, isEncryptedBytes, isEncryptedText } from "@/server/security/crypto";
@@ -12,9 +13,43 @@ const sql = postgres(url, { ...poolOptions(url), query_timeout: 0, queue_timeout
 
 const coarse = (x: number) => Math.round(x * 1000) / 1000;
 
+const TRIES = 30;
+
+// Every question to the database goes through here. To change a table we have to wait until nobody
+// uses it, and everybody who comes after us waits too. So a step waits half a second at most. Then
+// it undoes all it did, lets the visitors through and tries again a second later. Half a second is
+// also shorter than the one second after which Postgres looks for two sides that wait for each
+// other and ends one of them, which could be a visitor.
+// "set local" counts for this transaction only, so it works through a pooled address too.
+async function step<T>(run: (sql: TransactionSql) => Promise<T>) {
+  for (let tries = 1; ; tries++) {
+    try {
+      return (await sql.begin(async (tx) => {
+        await tx`set local lock_timeout = '500ms'`;
+        return run(tx);
+      })) as T;
+    } catch (err) {
+      // 55P03: the half second is over. 40P01: Postgres ended us.
+      const { code } = err as { code?: string };
+      if (code !== "55P03" && code !== "40P01") throw err;
+      if (tries === TRIES) {
+        throw new Error(
+          `A table was busy ${TRIES} times in a row, so the migration stopped. This step was undone, the ` +
+            "ones before it are complete. Something keeps a transaction open: find it with " +
+            '"select pid, xact_start, query from pg_stat_activity order by xact_start", close it, ' +
+            "then run npm run db:migrate again."
+        );
+      }
+      if (tries === 1) console.log("A table is busy, trying again every second.");
+      await sleep(1000);
+    }
+  }
+}
+
 // Who may read and write which reports. It starts from nothing every time: with "create if not
 // exists" alone, a policy changed in the code, or a right added by hand, stayed in the old
-// database forever. One transaction, so the running site never sees the moment without rules.
+// database forever. It runs in one transaction with the new columns of reports, so the running
+// site never sees the moment without rules, or a new column that nobody may read yet.
 async function resetAccess(sql: TransactionSql) {
   await sql`
     do $$
@@ -172,7 +207,7 @@ async function resetAccess(sql: TransactionSql) {
   `;
 }
 
-async function main() {
+async function accountTables(sql: TransactionSql) {
   // Citizen accounts, the same tables as in init.sql.
   await sql`
     create table if not exists citizen_users (
@@ -212,7 +247,8 @@ async function main() {
   // Sessions opened before the one hour idle limit still carry a week. Cut them down.
   await sql`
     update citizen_sessions
-    set idle_expires_at = least(idle_expires_at, last_active_at + interval '1 hour')
+    set idle_expires_at = last_active_at + interval '1 hour'
+    where idle_expires_at > last_active_at + interval '1 hour'
   `;
   await sql`
     create table if not exists citizen_password_resets (
@@ -293,8 +329,7 @@ async function main() {
   `;
   await sql`create index if not exists oauth_pending_links_expires_idx on oauth_pending_links (expires_at)`;
 
-  // The encrypted location column, and what the removed second login step left behind.
-  await sql`alter table reports add column if not exists location text`;
+  // What the removed second login step left behind.
   await sql`drop table if exists staff_mfa_credentials`;
   await sql`drop table if exists staff_recovery_codes`;
   await sql`
@@ -303,6 +338,22 @@ async function main() {
       drop column if exists challenge,
       drop column if exists challenge_expires_at
   `;
+
+  await sql`create index if not exists staff_rate_limits_last_idx on staff_rate_limits (last_attempt_at)`;
+  // The last sign in of each staff account, for /admin (see init.sql).
+  await sql`
+    create index if not exists staff_audit_login_idx on staff_audit_log (actor_id, created_at desc)
+    where action = 'auth.login' and status = 'success'
+  `;
+}
+
+async function reportTables(sql: TransactionSql) {
+  // Both tables before the long work below. Otherwise a busy photo table is noticed only after it,
+  // and every new try starts that work again while the visitors wait.
+  await sql`lock table reports, report_photos in access exclusive mode`;
+
+  // The encrypted location column.
+  await sql`alter table reports add column if not exists location text`;
 
   // A repeated report points at the first one of its group.
   await sql`
@@ -329,24 +380,26 @@ async function main() {
     create index if not exists reports_open_cell_idx on reports (category, cell)
     where status in ('nou', 'in_lucru')
   `;
-  await sql`create index if not exists staff_rate_limits_last_idx on staff_rate_limits (last_attempt_at)`;
-  // The last sign in of each staff account, for /admin (see init.sql).
-  await sql`
-    create index if not exists staff_audit_login_idx on staff_audit_log (actor_id, created_at desc)
-    where action = 'auth.login' and status = 'success'
-  `;
 
-  await sql.begin(resetAccess);
+  await resetAccess(sql);
+}
+
+async function main() {
+  await step(accountTables);
+  await step(reportTables);
 
   // Only this script can actually set app_data's password, from a secret never committed.
   // Skipped, not failed, when it's missing — a later, unrelated migration shouldn't need it
   // just because nobody has generated it yet. ALTER ROLE takes no bind parameter for the
   // password, so quote_literal builds one safely instead of splicing the value in by hand.
-  if (process.env.APP_DB_PASSWORD) {
-    const [{ quoted }] = await sql<{ quoted: string }[]>`
-      select quote_literal(${process.env.APP_DB_PASSWORD}) as quoted
-    `;
-    await sql.unsafe(`alter role app_data password ${quoted}`);
+  const password = process.env.APP_DB_PASSWORD;
+  if (password) {
+    await step(async (sql) => {
+      const [{ quoted }] = await sql<{ quoted: string }[]>`
+        select quote_literal(${password}) as quoted
+      `;
+      await sql.unsafe(`alter role app_data password ${quoted}`);
+    });
     console.log("app_data password set from APP_DB_PASSWORD.");
   } else {
     console.log("APP_DB_PASSWORD is not set — app_data has no usable password yet.");
@@ -355,10 +408,10 @@ async function main() {
   // Only the rows still left to encrypt, picked out in SQL. Reading every report, and then each
   // one's photo with its own query, took seconds at 1M reports for the reports alone and would
   // take hours with the photos. 'enc:v1:' is the encrypted text prefix (see crypto.ts).
-  const reports = await sql`
+  const reports = await step((sql) => sql`
     select id, description, location, ST_Y(geom) as lat, ST_X(geom) as lng from reports
     where location is null or left(description, 7) <> 'enc:v1:'
-  `;
+  `);
 
   let changed = 0;
   for (const r of reports) {
@@ -366,7 +419,7 @@ async function main() {
     const needLocation = !r.location;
     if (!needText && !needLocation) continue;
 
-    await sql.begin(async (tx) => {
+    await step(async (tx) => {
       if (needText) {
         await tx`
           update reports set description = ${encryptText(r.description, `report:${r.id}:description`)}
@@ -387,34 +440,36 @@ async function main() {
   }
 
   // Photos still saved as plain webp. An encrypted photo starts with the byte 1 (see crypto.ts).
-  const plainPhotos = await sql`
+  const plainPhotos = await step((sql) => sql`
     select report_id, data from report_photos
     where substring(data from 1 for 1) <> decode('01', 'hex')
-  `;
+  `);
   for (const p of plainPhotos) {
     if (isEncryptedBytes(p.data)) continue;
-    await sql`
+    await step((sql) => sql`
       update report_photos set data = ${encryptBytes(p.data, `report:${p.report_id}:photo`)}
       where report_id = ${p.report_id}
-    `;
+    `);
   }
 
-  await sql`alter table reports alter column location set not null`;
+  await step((sql) => sql`alter table reports alter column location set not null`);
   console.log(`${changed} reports and ${plainPhotos.length} photos encrypted now.`);
 
   // Fingerprints for photos saved before they existed. A photo that can't be decrypted with
   // this .env's key is left without one instead of stopping the whole migration.
-  await sql`alter table report_photos add column if not exists sha256 text`;
-  const unhashed = await sql`select report_id, data from report_photos where sha256 is null`;
+  await step((sql) => sql`alter table report_photos add column if not exists sha256 text`);
+  const unhashed = await step((sql) => sql`select report_id, data from report_photos where sha256 is null`);
   let hashed = 0;
   for (const p of unhashed) {
+    let sha256: string;
     try {
-      const plain = decryptBytes(p.data, `report:${p.report_id}:photo`);
-      await sql`update report_photos set sha256 = ${photoFingerprint(plain)} where report_id = ${p.report_id}`;
-      hashed++;
+      sha256 = photoFingerprint(decryptBytes(p.data, `report:${p.report_id}:photo`));
     } catch {
       console.log(`photo of ${p.report_id} could not be decrypted, left without a fingerprint.`);
+      continue;
     }
+    await step((sql) => sql`update report_photos set sha256 = ${sha256} where report_id = ${p.report_id}`);
+    hashed++;
   }
   console.log(`${unhashed.length} photos without a fingerprint, ${hashed} done now.`);
 }

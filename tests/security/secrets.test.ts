@@ -67,6 +67,17 @@ test("the server refuses to run with a missing or short secret", async () => {
   }
 });
 
+test("a missing pepper is an error and not a wrong password", async () => {
+  const { spawnSync } = await import("node:child_process");
+  const res = spawnSync(
+    process.execPath,
+    ["--conditions=react-server", "--import", "tsx", "-e", 'import("./src/server/security/password.ts").then((m) => (m.verifyPassword ?? m.default.verifyPassword)("x", "y")).then((ok) => console.log("answer", ok), (err) => console.error(err.message))'],
+    { env: { ...process.env, STAFF_PASSWORD_PEPPER: "" }, encoding: "utf8" }
+  );
+  assert.doesNotMatch(res.stdout, /answer/);
+  assert.match(res.stderr, /STAFF_PASSWORD_PEPPER/);
+});
+
 test("a database error is logged without its query and without the values in it", async () => {
   const { describeError } = await import("../../src/server/http/incident");
   const err = Object.assign(new Error("boom"), {

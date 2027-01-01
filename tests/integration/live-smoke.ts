@@ -1,9 +1,14 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-// Strictly read-only passive smoke check against a deployed instance (defaults to the Vercel beta).
-// Never creates reports, modifies data, or requires production secrets.
+// Smoke check against a deployed instance (defaults to the Vercel beta). Needs no production
+// secrets and never creates accounts or reports. The sign in test at the end leaves two failed
+// sign ins in the security log, everything else only reads.
 const LIVE_URL = (process.env.LIVE_URL ?? "https://aici-seven.vercel.app").replace(/\/$/, "");
+
+// A page without an answer in 15 seconds counts as broken. On its own fetch waits for 5 minutes.
+const fetch = (url: string, init?: RequestInit) =>
+  globalThis.fetch(url, { signal: AbortSignal.timeout(15_000), ...init });
 
 function directiveValue(csp: string, name: string): string[] {
   const found = csp
@@ -96,4 +101,18 @@ test("live read-only API endpoints and CSRF guard behave as expected", async () 
     headers: { Origin: "https://evil.example" },
   });
   assert.equal(csrfRes.status, 403, "cross-origin POST /api/reports must be rejected with 403");
+});
+
+test("live sign in reaches its tables, for citizens and for staff", async () => {
+  // An address nobody has, a new one each time so the limits of earlier runs don't count. A healthy
+  // site says 401. A migration nobody ran or a missing secret says 500.
+  const email = `smoke-${Date.now()}@aici.invalid`;
+  for (const path of ["/api/citizen/login", "/api/auth/login"]) {
+    const res = await fetch(`${LIVE_URL}${path}`, {
+      method: "POST",
+      headers: { Origin: LIVE_URL, "Content-Type": "application/json" },
+      body: JSON.stringify({ email, password: "nobody has this password" }),
+    });
+    assert.equal(res.status, 401, `${path} returned ${res.status} (check DB migrations and secrets!)`);
+  }
 });
