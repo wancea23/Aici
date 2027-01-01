@@ -37,12 +37,12 @@ async function handlePost(req: Request) {
   const limit = await reserve(rules.password, limitKey);
   if (limit.blocked) return tooMany(limit.retryAfter);
 
-  const wrongPassword = async () => {
-    await audit({ actorId: auth.user.id, action: "auth.password.changed", status: "failure", client });
-    return fail(400, "Parola actuală e greșită.");
-  };
+  const logFailure = () => audit({ actorId: auth.user.id, action: "auth.password.changed", status: "failure", client });
   const user = await findStaffById(auth.user.id);
-  if (!user || !(await verifyPassword(user.password_hash, current))) return wrongPassword();
+  if (!user || !(await verifyPassword(user.password_hash, current))) {
+    await logFailure();
+    return fail(400, "Parola actuală e greșită.");
+  }
   await release(rules.password, limitKey);
   if (normalizePassword(current) === normalizePassword(password)) {
     return fail(400, "Parola nouă trebuie să fie diferită de cea actuală.");
@@ -60,15 +60,19 @@ async function handlePost(req: Request) {
       if (!(await changePassword(tx, user.id, user.password_hash, hash))) throw REFUSED;
       await clearLimit(rules.password, limitKey, tx);
       await audit({ actorId: user.id, action: "auth.password.changed", status: "success", client }, tx);
-      return replaceAllSessions(tx, user.id, client, auth.session.expiresAt);
+      const openedAgain = await replaceAllSessions(tx, user.id, client, auth.session);
+      if (!openedAgain) throw REFUSED;
+      return openedAgain;
     })
     .catch((err) => {
       if (err !== REFUSED) throw err;
       return null;
     });
   if (!giveCookie) {
+    // a reset, another password change or a deactivation: each of them signs this device out too
     await recordFailure(rules.password, limitKey);
-    return wrongPassword();
+    await logFailure();
+    return fail(401, "Sesiunea a expirat. Autentifică-te din nou.");
   }
   await giveCookie();
 

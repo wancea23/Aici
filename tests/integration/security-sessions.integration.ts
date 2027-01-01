@@ -239,7 +239,7 @@ test("a staff password change with the old password can't replace a reset that i
   const [saved, res] = await whileSaving("staff_users", user.id, await openReset("staff", user), () =>
     call("/api/auth/password", { body: { current: PASSWORD, password: `parola noua ${seed.slice(0, 24)}` }, cookie }));
   assert.equal(saved, true);
-  assert.deepEqual([res.status, res.headers.getSetCookie()], [400, []], res.text);
+  assert.deepEqual([res.status, res.headers.getSetCookie()], [401, []], res.text);
   const [{ password_hash }] = await sql`select password_hash from staff_users where id = ${user.id}`;
   assert.equal(password_hash, "hash-after-reset");
   assert.equal(await openDoors("staff", user.id), 0);
@@ -252,7 +252,7 @@ test("a refused staff password change leaves a reset link from an admin alone", 
   const link = await createResetLink(user.id, user.email, (await newStaff("admin")).id);
   const [, res] = await whileSaving("staff_users", user.id, () => applyStaffAction(user.id, "deactivate"), () =>
     call("/api/auth/password", { body: { current: PASSWORD, password: `parola noua ${seed.slice(0, 24)}` }, cookie }));
-  assert.equal(res.status, 400, res.text);
+  assert.equal(res.status, 401, res.text);
   assert.ok(await findToken(link, "password_reset"), "the link still works when the account is turned on again");
 });
 

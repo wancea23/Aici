@@ -156,28 +156,43 @@ test("the step between password and code ends when the account changes", async (
   }
 });
 
+// An account with the app already set up: confirm() sends the first code, which turns it on.
+async function readyToTurnOn(kind: Kind) {
+  const { default: sql } = await loadOwner();
+  const { decryptText } = await loadCrypto();
+  const { hotp, timeStep } = await loadTotp();
+  const user = kind === "staff" ? await newStaff("operator", PASSWORD) : await newCitizen(PASSWORD);
+  const { cookie } = await (kind === "staff" ? newStaffSession : newCitizenSession)(user.id);
+  const base = kind === "staff" ? "/api/auth/2fa" : "/api/citizen/2fa";
+  assert.equal((await call(`${base}/setup`, { body: { password: PASSWORD }, cookie })).status, 200);
+  const [{ totp_secret }] = await sql`select totp_secret from ${sql(TABLES[kind])} where id = ${user.id}`;
+  const code = hotp(Buffer.from(decryptText(totp_secret, `${kind}:${user.id}:totp`), "hex"), timeStep());
+  return { user, cookie, confirm: () => call(`${base}/confirm`, { body: { code }, cookie }) };
+}
+
 for (const kind of ["staff", "citizen"] as const) {
   test(`${kind}: a sign in while two-step sign in is being turned on is asked for the code too`, async () => {
-    const { default: sql } = await loadOwner();
-    const { decryptText } = await loadCrypto();
-    const { hotp, timeStep } = await loadTotp();
-    const user = kind === "staff" ? await newStaff("operator", PASSWORD) : await newCitizen(PASSWORD);
-    const { cookie } = await (kind === "staff" ? newStaffSession : newCitizenSession)(user.id);
-    const base = kind === "staff" ? "/api/auth/2fa" : "/api/citizen/2fa";
-    assert.equal((await call(`${base}/setup`, { body: { password: PASSWORD }, cookie })).status, 200);
-    const [{ totp_secret }] = await sql`select totp_secret from ${sql(TABLES[kind])} where id = ${user.id}`;
-    const code = hotp(Buffer.from(decryptText(totp_secret, `${kind}:${user.id}:totp`), "hex"), timeStep());
-
-    const [on, res] = await whileSaving(
-      TABLES[kind],
-      user.id,
-      () => call(`${base}/confirm`, { body: { code }, cookie }),
-      () => call(PATHS[kind], { body: { email: user.email, password: PASSWORD } })
-    );
+    const { user, confirm } = await readyToTurnOn(kind);
+    const [on, res] = await whileSaving(TABLES[kind], user.id, confirm, () =>
+      call(PATHS[kind], { body: { email: user.email, password: PASSWORD } }));
     assert.equal(on.status, 200, on.text);
     assert.deepEqual([res.status, res.data.twoFactor, opensSession(res.headers)], [200, true, false], res.text);
   });
 }
+
+test("a device signed out by turning it on can't finish a password change it already sent", async () => {
+  const { default: sql } = await loadOwner();
+  const { user, cookie, confirm } = await readyToTurnOn("staff");
+  const elsewhere = await newStaffSession(user.id);
+  const hashNow = async () => (await sql`select password_hash from staff_users where id = ${user.id}`)[0].password_hash;
+  const before = await hashNow();
+  const [on, res] = await whileSaving("staff_users", user.id, confirm, () =>
+    call("/api/auth/password", { body: { current: PASSWORD, password: `parola noua ${elsewhere.hash.slice(0, 24)}` }, cookie: elsewhere.cookie }));
+  assert.equal(on.status, 200, on.text);
+  assert.deepEqual([res.status, opensSession(res.headers)], [401, false], res.text);
+  assert.equal(await hashNow(), before);
+  assert.equal((await call("/api/reports", { cookie })).status, 200, "the owner stays signed in");
+});
 
 // Every change below is stopped on the way by the database. Nothing may be half done after it.
 for (const kind of ["staff", "citizen"] as const) {

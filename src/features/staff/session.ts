@@ -85,9 +85,13 @@ export async function endAllStaffSessions(tx: typeof sql, userId: string) {
 
 // After a password change: every other device is signed out and this one gets a fresh
 // token, without stretching the 12 hour limit. Part of the transaction that saves the password.
-export async function replaceAllSessions(tx: typeof sql, userId: string, client: ClientInfo, keepExpiresAt: Date) {
+// Null when this device was signed out in the meantime, for example because the owner turned
+// two-step sign in on: it must not come back with a new session.
+export async function replaceAllSessions(tx: typeof sql, userId: string, client: ClientInfo, current: Session) {
+  const [own] = await tx`delete from staff_sessions where id = ${current.id} returning id`;
+  if (!own) return null;
   await endAllStaffSessions(tx, userId);
-  return insertSession(tx, userId, client, keepExpiresAt);
+  return insertSession(tx, userId, client, current.expiresAt);
 }
 
 // After two-step sign in is turned on: devices that got in with only the password are signed
