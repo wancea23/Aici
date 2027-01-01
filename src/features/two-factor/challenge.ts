@@ -25,7 +25,13 @@ async function setCookie(kind: AccountKind, value: string, maxAge: number) {
 // to wait for the commit.
 export async function openLoginChallenge(kind: AccountKind, userId: string, db = sql) {
   const { token, hash } = newToken();
-  await db`delete from login_challenges where expires_at <= now()`;
+  // Old rows of everybody. One that another request is using right now stays for the next time:
+  // this runs while an account is locked, and waiting for a second one could end in a deadlock.
+  await db`
+    delete from login_challenges where id in (
+      select id from login_challenges where expires_at <= now() for update skip locked
+    )
+  `;
   await db`
     insert into login_challenges (token_hash, account_type, user_id, expires_at)
     values (${hash}, ${kind}, ${userId}, now() + ${CHALLENGE_SEC}::int * interval '1 second')

@@ -1,7 +1,7 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  PASSWORD, call, loadCrypto, loadOwner, loadTokens, newCitizen, newCitizenSession, newStaff, newStaffSession, refusing, whileSaving,
+  PASSWORD, call, loadCrypto, loadOwner, loadTokens, newCitizen, newCitizenSession, newStaff, newStaffSession, refusing, waitForBlocked, whileSaving,
 } from "./security-helpers";
 
 const loadTotp = () => import("../../src/server/security/totp");
@@ -192,6 +192,44 @@ test("a device signed out by turning it on can't finish a password change it alr
   assert.deepEqual([res.status, opensSession(res.headers)], [401, false], res.text);
   assert.equal(await hashNow(), before);
   assert.equal((await call("/api/reports", { cookie })).status, 200, "the owner stays signed in");
+});
+
+// The test holds the account until both wait for it, first the sign in and then the deletion.
+for (const step of ["password", "code"] as const) {
+  test(`sending the ${step} while the account is being deleted: both requests finish and no step is left`, async () => {
+    const { default: sql } = await loadOwner();
+    const { deleteCitizenAccount } = await import("../../src/features/citizens/personal-data");
+    const user = await withTwoFactor("citizen");
+    const { cookie } = await passwordStep("citizen", user.email);
+    const code = await user.code();
+    const sent = await sql.begin(async (tx) => {
+      await tx`select 1 from citizen_users where id = ${user.id} for update`;
+      const signIn = step === "code"
+        ? sendCode("citizen", cookie, code)
+        : call(PATHS.citizen, { body: { email: user.email, password: PASSWORD } });
+      await waitForBlocked(1);
+      const deletion = deleteCitizenAccount(user.id, user.email).then(() => "deleted", (err: Error) => err.message);
+      await waitForBlocked(2);
+      return { signIn, deletion };
+    });
+    assert.deepEqual([(await sent.signIn).status, await sent.deletion], [200, "deleted"]);
+    assert.equal((await sql`select id from login_challenges where user_id = ${user.id}`).length, 0, "a step without an account");
+  });
+}
+
+test("clearing out expired steps never waits for another account", async () => {
+  const { default: sql } = await loadOwner();
+  const [user, other] = [await withTwoFactor("citizen"), await withTwoFactor("staff")];
+  await passwordStep("staff", other.email);
+  await sql`update login_challenges set expires_at = now() - interval '1 second' where user_id = ${other.id}`;
+  await sql.begin(async (tx) => {
+    await tx`select 1 from login_challenges where user_id = ${other.id} for update`;
+    let answered = false;
+    const signIn = passwordStep("citizen", user.email).finally(() => { answered = true; });
+    await waitForBlocked(1, () => answered);
+    assert.ok(answered, "the sign in waits for a row of somebody else");
+    await signIn;
+  });
 });
 
 // Every change below is stopped on the way by the database. Nothing may be half done after it.
