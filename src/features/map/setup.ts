@@ -23,20 +23,22 @@ const streetsLateMs = 15_000;
 
 // MapLibre throws when the browser has no WebGL2 (an old phone, graphics acceleration turned off).
 // Thrown inside an effect, that takes the whole page down, so every map is made here and the caller
-// shows MapUnavailable when it gets null.
-export function createMap(options: maplibregl.MapOptions): maplibregl.Map | null {
+// shows MapUnavailable when it gets null. onStreets runs (maybe more than once) when the streets are
+// drawn, when they fail, and when the map moves before that.
+export function createMap(options: maplibregl.MapOptions, onStreets = () => {}): maplibregl.Map | null {
   const m = mapOrNull(() => new maplibregl.Map({ ...options, style: emptyStyle, attributionControl: credits }));
   if (!m) return null;
   // the credits start folded into the (i) button, open they cover half of a small map
   m.getContainer().querySelector(".maplibregl-ctrl-attrib")?.classList.remove("maplibregl-compact-show");
-  addStreets(m);
+  m.once("movestart", onStreets);
+  addStreets(m, onStreets);
   return m;
 }
 
 // The streets come from openfreemap.org, which can be slow or down. MapLibre can't move a map that
 // has no style, so the map runs on the empty one until theirs is here. Our pins, the popups and the
 // zoom work the whole time.
-function addStreets(m: maplibregl.Map) {
+function addStreets(m: maplibregl.Map, onStreets: () => void) {
   const note = document.createElement("p");
   note.className =
     "maplibregl-ctrl max-w-[15rem] rounded-lg bg-surface-container-lowest px-3 py-2 font-body-sm text-body-sm text-on-surface shadow";
@@ -52,6 +54,7 @@ function addStreets(m: maplibregl.Map) {
   const failed = (e: maplibregl.ErrorEvent) => {
     console.error("map streets", e.error);
     tell();
+    onStreets();
   };
   const arrived = (e: maplibregl.MapSourceDataEvent) => {
     if (!e.tile) return;
@@ -59,6 +62,7 @@ function addStreets(m: maplibregl.Map) {
     m.off("error", failed);
     clearTimeout(late);
     note.hidden = true;
+    m.once("idle", onStreets);
   };
   m.on("error", failed);
   m.on("sourcedata", arrived);

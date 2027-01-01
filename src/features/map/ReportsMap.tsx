@@ -7,6 +7,7 @@ import type { Report } from "@/features/reports/queries";
 import MapUnavailable from "@/features/map/MapUnavailable";
 import { chisinau, createMap } from "@/features/map/setup";
 import { arrangePins, clusterUntilZoom } from "@/features/map/arrange";
+import type { View } from "@/features/map/view";
 import { bubble, pin, stackPin } from "@/features/map/pins";
 import { groupSpots, isSingleSpot, nextInSpot, spotKey, type Spot } from "@/features/map/spots";
 import {
@@ -42,16 +43,19 @@ type Props = {
   photos?: boolean;
   // off where the map is too small for a popup, like the profile's report sheet
   popups?: boolean;
-  // the public map: frame only the reports inside this box (west, south, east, north), once,
-  // so filtering pins does not move the view; controls bottom right with a locate me button
-  area?: [number, number, number, number];
+  // the public map: opens with this view and keeps it while pins are filtered, says the places are
+  // approximate, and has its controls bottom right with a locate me button
+  view?: View;
+  // the pins are on the map, and it takes touches
+  onPins?: () => void;
+  // the streets are drawn too, see createMap
+  onStreets?: () => void;
 };
 
-export default function ReportsMap({ reports, selection, onPick, photos = true, popups = true, area }: Props) {
+export default function ReportsMap({ reports, selection, onPick, photos = true, popups = true, view, onPins, onStreets }: Props) {
   const box = useRef<HTMLDivElement>(null);
-  const framed = useRef(false);
-  // the controls are placed once, when the map is made
-  const publicTools = useRef(Boolean(area));
+  // read once, when the map is made
+  const start = useRef({ view, onStreets });
   const map = useRef<maplibregl.Map | null>(null);
   const entries = useRef(new Map<string, SpotEntry>());
   const reportSpot = useRef(new Map<string, string>());
@@ -65,29 +69,33 @@ export default function ReportsMap({ reports, selection, onPick, photos = true, 
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
-    const m = createMap({
-      container: box.current!,
-      center: chisinau,
-      zoom: 11,
-      dragRotate: false,
-      pitchWithRotate: false,
-    });
+    const { view, onStreets } = start.current;
+    const m = createMap(
+      {
+        container: box.current!,
+        center: view ? [view.lng, view.lat] : chisinau,
+        zoom: view?.zoom ?? 11,
+        dragRotate: false,
+        pitchWithRotate: false,
+      },
+      onStreets
+    );
     if (!m) {
       setFailed(true);
+      onStreets?.();
       return;
     }
     m.touchZoomRotate.disableRotation();
     m.keyboard.disableRotation();
-    const corner = publicTools.current ? "bottom-right" : "top-left";
+    const corner = view ? "bottom-right" : "top-left";
     m.addControl(new maplibregl.NavigationControl({ showCompass: false }), corner);
-    if (publicTools.current) m.addControl(new maplibregl.GeolocateControl({ fitBoundsOptions: { maxZoom: 15 } }), corner);
+    if (view) m.addControl(new maplibregl.GeolocateControl({ fitBoundsOptions: { maxZoom: 15 } }), corner);
     map.current = m;
     fresh.current = true;
 
     return () => {
       m.remove();
       map.current = null;
-      framed.current = false;
     };
   }, []);
 
@@ -101,7 +109,7 @@ export default function ReportsMap({ reports, selection, onPick, photos = true, 
     reportSpot.current = byReport;
 
     const spots = groupSpots(reports);
-    const approximate = Boolean(area);
+    const isPublic = Boolean(view);
 
     // One marker per distinct coordinate: a normal pin when alone, or a stacked pin with a count
     // badge and interactive list/detail card when several reports share the same point.
@@ -112,7 +120,7 @@ export default function ReportsMap({ reports, selection, onPick, photos = true, 
         const r = spot.reports[0];
         const el = pin(r);
         const marker = new maplibregl.Marker({ element: el, anchor: "bottom" }).setLngLat([spot.lng, spot.lat]);
-        if (popups) marker.setPopup(createReportPopup(r, m, el, photos, approximate));
+        if (popups) marker.setPopup(createReportPopup(r, m, el, photos, isPublic));
         const pick = () => {
           closeCards(spotMap, spot.key);
           onPick(r.id);
@@ -137,7 +145,7 @@ export default function ReportsMap({ reports, selection, onPick, photos = true, 
               map: m,
               pin: button,
               photos,
-              approximate,
+              approximate: isPublic,
               onPick,
               getSelectedId: () => selectionId.current,
               onOpenChange: (open) => el.classList.toggle("is-open", open),
@@ -209,21 +217,18 @@ export default function ReportsMap({ reports, selection, onPick, photos = true, 
     redraw();
     m.on("moveend", redraw);
 
-    const inside = area
-      ? reports.filter((r) => r.lng >= area[0] && r.lat >= area[1] && r.lng <= area[2] && r.lat <= area[3])
-      : reports;
     // framing the pins would stop a flight to a picked report that is still in the new list
     const onTheWay = flyingTo.current !== null && byReport.has(flyingTo.current);
-    if (inside.length > 0 && !(area && framed.current) && !onTheWay) {
-      framed.current = true;
+    if (reports.length > 0 && !isPublic && !onTheWay) {
       const bounds = new maplibregl.LngLatBounds();
-      for (const r of inside) bounds.extend([r.lng, r.lat]);
+      for (const r of reports) bounds.extend([r.lng, r.lat]);
       m.fitBounds(bounds, {
         padding: { top: 70, bottom: 30, left: 40, right: 40 },
         maxZoom: 15,
         animate: false,
       });
     }
+    onPins?.();
 
     return () => {
       m.off("moveend", redraw);
@@ -234,7 +239,7 @@ export default function ReportsMap({ reports, selection, onPick, photos = true, 
         entry.marker.remove();
       }
     };
-  }, [reports, onPick, photos, popups, area]);
+  }, [reports, onPick, photos, popups, view, onPins]);
 
   // The picked report (or the stacked pin holding it) stays raised on the map.
   useEffect(() => {

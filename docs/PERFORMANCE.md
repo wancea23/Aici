@@ -50,6 +50,15 @@ then run through postgres.js against it, and `npm run db:migrate` was run on the
   smaller than before) as soon as it is picked, not after Send is pressed.
 - **Map**: zoomed out, nearby pins become one bubble with their number, bigger where more reports
   are packed together; a click zooms in. Only what is on screen is drawn.
+- **Map, first look**: `/map` opens with a picture of the streets and the real pins on it
+  (`src/features/map/MapPreview.tsx`). The map itself starts at the first touch, mouse move or key
+  anywhere on the page, from the same view, so nothing moves. If the picture does not reach the edges
+  of the screen or would be enlarged more than 3 times, the map starts right away. Without a
+  connection the picture stays, and the next touch tries again.
+
+  The pictures are in `src/features/map/pictures`. To make them again, open a MapLibre map with the
+  style from `setup.ts`, in the middle, zoom and size written in `MapPreview.tsx` (the tall one at a
+  pixel ratio of 1.5), and save it as WebP.
 
 ## For the team
 

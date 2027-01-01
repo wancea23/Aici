@@ -172,6 +172,17 @@ body:has([data-inline-theme-toggle]) .global-theme-toggle {
   stroke-width: 2;
 }
 
+/* "The map is starting", only when it takes long enough to notice. */
+.map-starting {
+  animation: map-starting 200ms 400ms both;
+}
+
+@keyframes map-starting {
+  from {
+    opacity: 0;
+  }
+}
+
 /* Several pins too close to tell apart at this zoom, see features/map/cluster.ts. Dark with white
    text on the light map tiles in either theme. The size grows with the number (set in the code);
    the button scales, not the marker element, whose transform MapLibre uses to place it. */

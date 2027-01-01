@@ -2,10 +2,12 @@
 
 import dynamic from "next/dynamic";
 import Link from "next/link";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { MapPinPlus } from "lucide";
 import Icon from "@/ui/Icon";
+import MapPreview, { pictures, wideScreen } from "@/features/map/MapPreview";
 import type { MapReport, Selection } from "@/features/map/ReportsMap";
+import { fitView, placePicture, type Size, type View } from "@/features/map/view";
 import { categories, categoryLabels, statusColors, statusLabels, statuses, type Status } from "@/features/reports/validation";
 
 // The map needs the browser, so it only renders on the client.
@@ -17,8 +19,17 @@ const ReportsMap = dynamic(() => import("@/features/map/ReportsMap"), {
 // Rejected reports are not on the public map, so they get no chip either.
 const shown = statuses.filter((s) => s !== "respins");
 
-// The map opens on Chisinau (west, south, east, north), not on every pin in the country.
-const chisinauArea: [number, number, number, number] = [28.65, 46.9, 29.05, 47.12];
+// The map opens on the pins in Chisinau, not on every pin in the country, and on the city itself when
+// it has none.
+const inChisinau = (r: MapReport) => r.lng >= 28.65 && r.lng <= 29.05 && r.lat >= 46.9 && r.lat <= 47.12;
+const wholeCity: View = { lng: 28.8638, lat: 47.0105, zoom: 11 };
+
+// picture: only the picture with the pins. starting: someone touched the page, the map is loading.
+// pins: the map is under the picture and takes the touches. map: its streets are drawn, no picture.
+type Stage = "picture" | "starting" | "pins" | "map";
+// Anything a person does on the page starts the map. The last two are for screen readers, which can
+// move and click without a mouse or a key.
+const signs = ["pointerdown", "pointermove", "touchstart", "wheel", "keydown", "focusin", "click"];
 
 // details: photos and descriptions in the popups, on while PUBLIC_DETAILS is set
 export default function PublicMap({ reports, details }: { reports: MapReport[]; details: boolean }) {
@@ -26,6 +37,72 @@ export default function PublicMap({ reports, details }: { reports: MapReport[]; 
   const pick = useCallback((id: string) => setSelection({ id, from: "map" }), []);
   const [hidden, setHidden] = useState<Status[]>([]);
   const [category, setCategory] = useState("");
+
+  const frame = useRef<HTMLDivElement>(null);
+  const [stage, setStage] = useState<Stage>("picture");
+  const [loaded, setLoaded] = useState(false);
+  const [lost, setLost] = useState(false);
+  const [size, setSize] = useState<(Size & { wide: boolean }) | null>(null);
+  // the pin tapped on the picture, opened as soon as the map is there
+  const tapped = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (stage !== "picture") return;
+    const start = () => setStage("starting");
+    for (const sign of signs) window.addEventListener(sign, start, { passive: true });
+    return () => {
+      for (const sign of signs) window.removeEventListener(sign, start);
+    };
+  }, [stage]);
+
+  // Loaded here first: without a connection the picture stays and the next touch tries again. Left to
+  // dynamic() alone, a failure would put the error page in place of the whole page.
+  useEffect(() => {
+    if (stage !== "starting" || loaded) return;
+    import("@/features/map/ReportsMap").then(
+      () => setLoaded(true),
+      () => {
+        setLost(true);
+        setStage("picture");
+      }
+    );
+  }, [stage, loaded]);
+
+  // The picture follows the size of the page until the map starts from it.
+  const settled = stage !== "picture" && size !== null;
+  useEffect(() => {
+    if (settled) return;
+    const measure = new ResizeObserver(([{ contentRect: box }]) =>
+      setSize({ width: box.width, height: box.height, wide: window.matchMedia(wideScreen).matches })
+    );
+    measure.observe(frame.current!);
+    return () => measure.disconnect();
+  }, [settled]);
+
+  // Worked out from all the reports, so a filter does not move the map.
+  const first = useMemo(() => {
+    if (!size) return null;
+    const city = reports.filter(inChisinau);
+    const view = city.length > 0 ? fitView(city, size) : wholeCity;
+    return { view, size, place: placePicture(size.wide ? pictures.wide : pictures.tall, view, size) };
+  }, [reports, size]);
+  // Without a picture that fits, the map starts by itself.
+  const noPicture = first !== null && !first.place;
+
+  let note = stage === "starting" ? "Se pornește harta…" : "";
+  if (lost && !loaded) note = "Harta nu s-a încărcat. Verifică internetul și încearcă din nou.";
+
+  const streetsDrawn = useCallback(() => setStage("map"), []);
+  const pinsDrawn = useCallback(() => {
+    setStage((s) => (s === "map" ? s : "pins"));
+    const find = (spot?: string | null) =>
+      spot ? frame.current?.querySelector<HTMLElement>(`.maplibregl-map [data-spot="${spot}"]`) : null;
+    // the keyboard goes on from the same pin
+    const focused = document.activeElement?.closest<HTMLElement>("[data-map-preview] [data-spot]");
+    find(focused?.dataset.spot)?.focus({ preventScroll: true });
+    find(tapped.current)?.click();
+    tapped.current = null;
+  }, []);
 
   const counts: Record<string, number> = {};
   for (const r of reports) counts[r.status] = (counts[r.status] ?? 0) + 1;
@@ -92,8 +169,33 @@ export default function PublicMap({ reports, details }: { reports: MapReport[]; 
         </div>
       </div>
 
-      <div className="relative isolate h-[calc(100vh-13rem)] min-h-[24rem] w-full bg-surface-container-low">
-        <ReportsMap reports={visible} selection={selection} onPick={pick} photos={details} area={chisinauArea} />
+      <div
+        ref={frame}
+        className="relative isolate h-[calc(100vh-13rem)] min-h-[24rem] w-full bg-surface-container-low"
+      >
+        {first && (loaded || noPicture) && (
+          // a card would open under the picture
+          <div className="h-full" onClickCapture={streetsDrawn} onKeyDownCapture={streetsDrawn}>
+            <ReportsMap
+              reports={visible}
+              selection={selection}
+              onPick={pick}
+              photos={details}
+              view={first.view}
+              onPins={pinsDrawn}
+              onStreets={streetsDrawn}
+            />
+          </div>
+        )}
+        {stage !== "map" && !noPicture && (
+          <MapPreview
+            reports={visible}
+            shown={first}
+            note={note}
+            passThrough={stage === "pins"}
+            onTap={(spot) => (tapped.current = spot)}
+          />
+        )}
         {visible.length === 0 && (
           <p className="pointer-events-none absolute left-1/2 top-4 z-10 -translate-x-1/2 rounded-full bg-surface-container-lowest px-4 py-2 font-label-lg text-label-lg text-on-surface-variant shadow">
             {reports.length === 0 ? "Nicio sesizare încă" : "Nicio sesizare pentru filtrele alese"}
