@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
 import { createServer, request, type Server } from "node:http";
 import type { TransactionSql } from "postgres";
-import { BASE_URL, PASSWORD, call, loadCrypto, loadOwner, newCitizen, newCitizenSession, testIp } from "./security-helpers";
+import { BASE_URL, PASSWORD, call, loadCrypto, loadOwner, newCitizen, newCitizenSession, refusing, testIp } from "./security-helpers";
 
 // Attacks on the social sign in that oauth.integration.ts doesn't try, because there the
 // attacker's browser has no cookie at all. Here it has a valid one of its own.
@@ -534,6 +534,23 @@ test("disconnecting a social account asks for the password and signs the other d
   assert.deepEqual(await openDoors(citizen.id), ["session"], "only the one of the owner, and no step that waits for a code");
   assert.equal(await open(stranger), 401, "whoever came in with that Google account is still inside");
   assert.equal(await open(owner.cookie), 200, "the owner stays signed in here");
+});
+
+test("a disconnect that fails on the way changes nothing, and works the second time", async () => {
+  const { default: sql } = await loadOwner();
+  const citizen = await newCitizen(PASSWORD);
+  const owner = await newCitizenSession(citizen.id);
+  const stranger = await newCitizenSession(citizen.id);
+  await sql`insert into citizen_identities (user_id, provider, provider_user_hash) values (${citizen.id}, 'google', ${await identityHash(newUser())})`;
+  const unlink = () => call("/api/citizen/oauth/unlink", { body: { provider: "google", password: PASSWORD }, cookie: owner.cookie });
+
+  await refusing("delete on citizen_sessions", `old.user_id = '${citizen.id}'`, async () => {
+    assert.equal((await unlink()).status, 500);
+  });
+  assert.equal((await sql`select id from citizen_identities where user_id = ${citizen.id}`).length, 1, "disconnected, but the other devices stayed in");
+
+  assert.equal((await unlink()).status, 200);
+  assert.equal((await call("/api/citizen/export", { cookie: stranger.cookie })).status, 401);
 });
 
 test("the address of the social account is not stored, and an older one is in the export", async () => {

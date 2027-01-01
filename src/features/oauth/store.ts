@@ -8,7 +8,7 @@ import { decryptText, emailIndex, encryptText } from "@/server/security/crypto";
 import { newToken, sha256 } from "@/server/security/tokens";
 import { createPkce, type OAuthProvider } from "@/features/oauth/providers";
 import { canUnlinkProvider, maskEmail } from "@/features/oauth/decision";
-import { openCitizenSession } from "@/features/citizens/session";
+import { endOtherCitizenSessions, openCitizenSession } from "@/features/citizens/session";
 import { openLoginChallenge } from "@/features/two-factor/challenge";
 
 const STATE_TTL_SEC = 10 * 60;
@@ -348,6 +348,8 @@ export async function listCitizenIdentities(userId: string): Promise<LinkedIdent
   return rows.map((r) => ({ provider: r.provider, linkedAt: new Date(r.created_at).toISOString() }));
 }
 
+// Signs the other devices out too: whoever came in with the provider's account may still be there.
+// All or nothing, because the second try after half of it would only hear "not connected".
 export async function unlinkIdentity(
   userId: string,
   provider: OAuthProvider
@@ -373,6 +375,7 @@ export async function unlinkIdentity(
     await tx`delete from citizen_identities where user_id = ${userId} and provider = ${provider}`;
     // a sign in through it may be waiting for the code right now
     await tx`delete from login_challenges where account_type = 'citizen' and user_id = ${userId}`;
+    await endOtherCitizenSessions(userId, tx);
     return "unlinked" as const;
   });
 }
