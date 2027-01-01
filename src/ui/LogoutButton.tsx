@@ -32,6 +32,12 @@ export default function LogoutButton({
     }
     router.push(to);
     router.refresh();
+    try {
+      // what was typed in this tab and not saved must not wait here for the next person
+      sessionStorage.clear();
+    } catch {
+      // blocked storage: nothing was kept there
+    }
   }
 
   return (
