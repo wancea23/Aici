@@ -8,6 +8,12 @@ const securityHeaders = [
   { key: "Strict-Transport-Security", value: "max-age=63072000; includeSubDomains" },
 ];
 
+// The map and the photos show what people wrote before anyone read it. In a search engine that would
+// stay to be found after the report is rejected, so ask for no listing and no saved copy. This has
+// to be a header, not a robots.txt rule: a page that may not be opened can still be listed by its
+// address, and photos and JSON have no place for a meta tag.
+const notInSearch = [{ key: "X-Robots-Tag", value: "noindex, noarchive" }];
+
 // The pages used to have Romanian URLs. Links in emails already sent still point there.
 const oldPaths = [
   ["/conectare", "/sign-in"],
@@ -55,7 +61,11 @@ const nextConfig = {
   // Load native N-API ONNX Runtime addon directly from node_modules instead of bundling it.
   serverExternalPackages: ["onnxruntime-node"],
   async headers() {
-    return [{ source: "/:path*", headers: securityHeaders }];
+    return [
+      { source: "/:path*", headers: securityHeaders },
+      { source: "/map", headers: notInSearch },
+      { source: "/api/:path*", headers: notInSearch },
+    ];
   },
   async redirects() {
     return oldPaths.map(([source, destination]) => ({ source, destination, permanent: true }));

@@ -19,7 +19,8 @@ whose metadata gives away the citizen's home coordinates and phone model.
 previous one failed:
 1. The size is checked from `Content-Length` in the proxy and again in the route, before the body
    is read. The limit is 10 MB, and the browser shrinks photos before sending them.
-2. Each IP can send 20 reports an hour (`src/server/security/rate-limit.ts`).
+2. Each IP can send 300 reports an hour and each account 20. Without an account, an ALTCHA is
+   needed after the first 10 from one IP (`src/features/reports/rate-limit.ts`).
 3. The first bytes must be a real JPEG, PNG or WebP signature (`looksLikeImage` in
    `src/features/photos/image.ts`). The file name and the declared type are ignored.
 4. sharp decodes the whole image with `failOn: "error"`, rotates it, scales it to at most 1600 px

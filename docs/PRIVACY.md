@@ -8,7 +8,14 @@
 > **Locurile marcate `[DE COMPLETAT]` sunt decizii care nu au fost încă luate.** Nu le
 > ștergeți și nu le înlocuiți cu ceva inventat — lăsați-le vizibile până primiți răspunsul.
 >
-> Ultima verificare față de cod: 23 septembrie 2026.
+> **Ce scrie despre fotografii și descrieri în secțiunile 5, 6 și 7 este varianta pentru beta**,
+> unde `PUBLIC_DETAILS=true` le arată pe hartă. Cu setarea oprită, pagina spune singură că nu sunt
+> publice.
+>
+> Când schimbați textul aici, schimbați-l și în pagină: `tests/citizens/privacy-text.test.ts` le
+> compară.
+>
+> Ultima verificare față de cod: 31 decembrie 2026.
 
 ---
 
@@ -73,6 +80,9 @@ Nu vă cerem numele, numărul de telefon, adresa de domiciliu sau IDNP-ul.
   (cine a schimbat un statut, când, de la ce IP). **Acțiunile cetățenilor sunt înregistrate
   fără adresa IP și fără informații despre browser** — o alegere deliberată de minimizare a
   datelor.
+- **Harta** este încărcată de browserul dumneavoastră direct de la OpenFreeMap, un serviciu
+  extern. Acesta primește adresa IP și zona de hartă pe care o priviți, inclusiv când alegeți
+  locul unei sesizări. Nu primește sesizarea și nici datele contului dumneavoastră.
 
 ### 2.4. Nu folosim urmărire publicitară
 
@@ -131,8 +141,8 @@ Acestea nu sunt intenții, ci măsuri implementate:
   automată, înainte ca fotografia să fie stocată.
 - **Locația publică este rotunjită la aproximativ 100 de metri.** Coordonatele exacte nu sunt
   niciodată expuse public.
-- **Fotografiile și descrierile nu sunt publice.** Le pot vedea doar personalul primăriei și
-  persoana care a trimis sesizarea.
+- **În perioada beta, fotografiile și descrierile sunt publice.** Oricine le poate vedea pe
+  hartă, cât timp sesizarea nu este respinsă. Nu scrieți în descriere date personale.
 - **Separarea accesului la nivel de bază de date** (row-level security), astfel încât
   restricțiile nu depind exclusiv de codul aplicației.
 - **Parolele** sunt protejate cu Argon2id și verificate față de bazele publice de parole
@@ -155,7 +165,8 @@ persoane au, la rândul lor, drepturi asupra datelor care le privesc — chiar d
 ele sesizarea.
 
 Din acest motiv, chipurile și numerele de înmatriculare sunt blurate automat înainte de
-stocare, iar fotografiile nu apar niciodată pe harta publică.
+stocare. În perioada beta fotografiile apar pe harta publică, iar detecția automată poate rata
+un chip sau un număr.
 
 Dacă apăreți într-o fotografie trimisă de altcineva și doriți ștergerea ei, scrieți-ne la
 adresa de la secțiunea 1. Nu este nevoie să aveți cont.
@@ -167,8 +178,8 @@ adresa de la secțiunea 1. Nu este nevoie să aveți cont.
 | Categoria și statutul sesizării | Da | Da | Da |
 | Locație aproximativă (~100 m) | Da | — | — |
 | Locație exactă | Nu | Da | Da |
-| Fotografia | Nu | Da | Da |
-| Descrierea | Nu | Da | Da |
+| Fotografia | Da (beta) | Da | Da |
+| Descrierea | Da (beta) | Da | Da |
 | Adresa dumneavoastră de e-mail | Nu | Nu¹ | Da |
 
 ¹ Personalul primăriei vede sesizarea și istoricul ei, dar nu identitatea persoanei care a
@@ -187,6 +198,10 @@ folosim următorii furnizori, în calitate de persoane împuternicite:
 | Vercel | Găzduirea aplicației | Frankfurt, Germania (UE) |
 | `[DE COMPLETAT: furnizorul de e-mail]` | Trimiterea e-mailurilor de confirmare și notificare | `[DE COMPLETAT]` |
 | Have I Been Pwned | Verificarea parolelor compromise | Serviciu extern, apelat fără a transmite parola |
+
+Harta din pagină vine de la **OpenFreeMap**, un serviciu extern pe care browserul dumneavoastră îl
+apelează direct. El primește adresa IP și zona de hartă pe care o priviți, nimic din contul sau din
+sesizările dumneavoastră.
 
 **Datele dumneavoastră sunt stocate în Uniunea Europeană.** Nu efectuăm transferuri către
 state care nu asigură un nivel adecvat de protecție.
@@ -278,6 +293,10 @@ Aceste note **nu fac parte din politică** și nu trebuie să apară în pagina 
 3. **Perioada de păstrare a jurnalului de audit** (secțiunea 4).
 4. **Furnizorul de e-mail** (secțiunea 8) — depinde de ce se configurează în `SMTP_HOST` la
    lansare.
+5. **OpenFreeMap și fraza despre Uniunea Europeană** (secțiunea 8). Politica lor
+   (<https://openfreemap.org/privacy/>) spune că serverele hărții sunt în Germania și Finlanda, dar
+   că cererile trec prin Cloudflare, care le poate prelucra în orice țară. De decis dacă fraza
+   „Nu efectuăm transferuri” rămâne așa și dacă OpenFreeMap este persoană împuternicită.
 
 ### Diferențe între politică și cod, la data redactării
 
@@ -294,7 +313,7 @@ Aceste note **nu fac parte din politică** și nu trebuie să apară în pagina 
 Afirmațiile juridice se sprijină pe cercetarea din
 [`../research/c2_legal_dataprotection_report.md`](../research/c2_legal_dataprotection_report.md):
 Legea nr. 133/2011 (în vigoare până la 23 august 2026), Legea nr. 195/2024 (din 23 august
-2026), Codul administrativ nr. 116/2018 (art. 75 — petiții anonime; art. 84 — termene), Codul
+2026), Codul administrativ nr. 116/2018 (art. 75 — petiții anonime; art. 60 — termene), Codul
 civil nr. 1107/2002 (art. 120 — dreptul la propria imagine).
 
 Documentul a fost redactat pentru situația actuală: beta, operator = echipa de dezvoltare.

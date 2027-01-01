@@ -90,6 +90,28 @@ test("the installable app's files are public, linked and checked for updates eve
   assert.match(home, /<meta name="theme-color" content="#0f766e"/);
 });
 
+test("the map and ALTCHA workers are served, without them there are no pins and no sign up", async () => {
+  // Both come from inside npm packages, so an update can move or empty them.
+  for (const pathname of ["/maplibre/maplibre-gl-worker.mjs", "/altcha/pbkdf2.js"]) {
+    const res = await fetch(`${BASE_URL}${pathname}`);
+    assert.equal(res.status, 200, pathname);
+    assert.match(res.headers.get("content-type") ?? "", /^text\/javascript/, pathname);
+    assert.ok((await res.arrayBuffer()).byteLength > 1024, `${pathname} is empty`);
+  }
+});
+
+test("search engines may not list or keep what people report, the other pages may be found", async () => {
+  for (const pathname of ["/map", `/api/media/${randomUUID()}`, "/api/reports/nearby?category=groapa&lat=47&lng=28.8"]) {
+    const res = await fetch(`${BASE_URL}${pathname}`);
+    assert.equal(res.headers.get("x-robots-tag"), "noindex, noarchive", pathname);
+  }
+  for (const pathname of ["/", "/privacy"]) {
+    assert.equal((await fetch(`${BASE_URL}${pathname}`)).headers.get("x-robots-tag"), null, pathname);
+  }
+  // On purpose: disallowed there, the map would never be opened and the header never read.
+  assert.equal((await fetch(`${BASE_URL}/robots.txt`)).status, 404, "robots.txt");
+});
+
 test("unauthenticated visitors are redirected away from staff and citizen protected routes", async () => {
   for (const staffPath of ["/dashboard", "/reports", "/admin", "/account"]) {
     const res = await fetch(`${BASE_URL}${staffPath}`, { redirect: "manual" });

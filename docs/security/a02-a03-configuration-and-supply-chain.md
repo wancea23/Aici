@@ -22,16 +22,16 @@ project, production sent an empty password and the public map was down for a few
 - No secret is in the repository. All of them live in Infisical (EU region) and are synced to
   Vercel automatically, so there is one place to change a value. `.env.example` lists the names
   only.
-- The app never connects to the database as the owner for normal requests. It uses `app_data`
-  (row level security applies to it) and `app_public` for anonymous reads.
+- Reports and photos are never read as the owner of the database. The app uses `app_data`
+  (row level security applies to it) and `app_public` for anonymous reads. Accounts, sessions and
+  limits still go through the owner connection (`src/server/db/owner.ts`).
 - Production is a Next.js build: no stack traces in answers, no development endpoints.
 - Cookies for sessions use the `__Host-` prefix in production, so they can't be set by a
   subdomain or sent over plain HTTP.
 
-**What is still open.** There is no Content Security Policy yet. It needs a nonce per request,
-because MapLibre starts a web worker and the ALTCHA widget runs its own script, so it was kept for
-a separate change instead of rushing it. A new team member also still sets up their local `.env`
-by hand; `infisical export` would remove that step.
+**Added later.** The Content Security Policy, with a nonce per request, came with the ZAP scan
+(`src/server/security/csp.ts`). A new team member makes their own local `.env` and database, with
+their own secrets (see the README), so the live ones stay off laptops.
 
 ## A03:2025 Software Supply Chain Failures
 
@@ -66,9 +66,9 @@ in production for weeks. This change:
 - adds Dependabot (`.github/dependabot.yml`), which opens a pull request every week for npm
   packages (small updates grouped, major ones separately) and for the workflow's actions.
 
-**What is still open.** nodemailer 10 and zod 4 are major versions with changes in their APIs, so
-they get their own pull requests and a test pass each. Until then the audit gate is set to
-critical; it goes to high once those two are done. Dependabot security alerts also have to be
+**What is still open.** nodemailer 10 is in. zod 4 is a major version with changes in its API, so
+it gets its own pull request and a test pass. Until then the audit gate is set to
+critical; it goes to high once zod is done. Dependabot security alerts also have to be
 turned on in the repository settings by the owner.
 
 ## Requirements
@@ -80,7 +80,7 @@ privileged database role that works, and production shows no debug output.
 Checked by: `curl -I https://aici-seven.vercel.app` shows the headers, a search of the repository
 and its history finds no keys, and an error page in production shows no stack trace.
 Status: done. The Content-Security-Policy came with the ZAP scan (see
-[task3-zap-scan.md](task3-zap-scan.md)); the beta gets it with the next deploy.
+[task3-zap-scan.md](task3-zap-scan.md)) and is live on the beta.
 
 **SR-08. Dependencies are pinned, audited on every push and kept current.**
 Protects against known vulnerabilities in code we did not write. Versions are exact and locked,
