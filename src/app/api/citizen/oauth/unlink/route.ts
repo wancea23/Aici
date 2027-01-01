@@ -5,6 +5,7 @@ import { unlinkIdentity } from "@/features/oauth/store";
 import { auditCitizen } from "@/features/citizens/accounts";
 import { currentCitizen } from "@/features/citizens/session";
 import { appUrl, canSendMail, oauthLinkMail, sendMail } from "@/server/mail";
+import { readJson } from "@/server/http/read-json";
 import { fail, json } from "@/server/http/responses";
 import { sameOrigin } from "@/server/security/csrf";
 import { safeRoute } from "@/server/http/safe-route";
@@ -21,7 +22,7 @@ async function handlePost(req: Request) {
   const citizen = await currentCitizen();
   if (!citizen) return fail(401, "Autentifică-te din nou.");
 
-  const parsed = input.safeParse(await req.json().catch(() => null));
+  const parsed = input.safeParse(await readJson(req));
   if (!parsed.success) return fail(400, "Furnizor invalid.");
   const { provider } = parsed.data;
 

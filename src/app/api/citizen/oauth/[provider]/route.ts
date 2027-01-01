@@ -4,6 +4,7 @@ import { buildAuthorizeUrl, isOAuthProvider, providerConfig } from "@/features/o
 import { startOAuthFlow } from "@/features/oauth/store";
 import { currentCitizen } from "@/features/citizens/session";
 import { appUrl } from "@/server/mail";
+import { readJson } from "@/server/http/read-json";
 import { safeNext } from "@/server/http/redirect";
 import { limitKey } from "@/server/http/request";
 import { fail, json, tooMany } from "@/server/http/responses";
@@ -71,7 +72,7 @@ async function handlePost(req: Request, { params }: { params: Promise<{ provider
   const config = providerConfig(provider);
   if (!base || !config) return fail(503, "Această metodă de conectare nu este activă momentan.");
 
-  const parsed = linkInput.safeParse(await req.json().catch(() => null));
+  const parsed = linkInput.safeParse(await readJson(req));
   if (!parsed.success) return fail(400, "Scrie parola contului tău Aici.");
 
   const limit = await hit(rules.oauthStartIp, limitKey(req));
