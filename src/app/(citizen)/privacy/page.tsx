@@ -11,7 +11,11 @@ import { publicDetails } from "@/server/env";
 // follows PUBLIC_DETAILS, so the page never promises they are private while the beta shows them on
 // the map. The document has the beta's version.
 // The [DE COMPLETAT] spots stay visible until the team decides them.
-export const metadata: Metadata = { title: "Confidențialitate" };
+export const metadata: Metadata = {
+  title: "Confidențialitate",
+  description:
+    "Ce date păstrează Aici când raportezi o problemă sau îți faci cont, cine le vede și cum le poți șterge.",
+};
 
 function Section({ id, title, children }: { id: string; title: string; children: ReactNode }) {
   return (

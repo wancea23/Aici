@@ -9,7 +9,11 @@ import { configuredProviders } from "@/features/oauth/providers";
 import { linkClass } from "@/ui/themed-styles";
 import { currentCitizen } from "@/features/citizens/session";
 
-export const metadata: Metadata = { title: "Creează cont" };
+export const metadata: Metadata = {
+  title: "Creează cont",
+  description:
+    "Fă-ți un cont Aici ca să urmărești sesizările tale și să primești vești pe email. Poți raporta și fără cont.",
+};
 
 // Three genuinely real things the app does today, not marketing stats — see the redesign
 // plan's "real-data substitutions" table for what this replaced and why.
