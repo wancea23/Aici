@@ -10,6 +10,9 @@ export const reportRateRules = {
   ip: { name: "report-ip", windowSec: 60 * 60, max: 300 },
   account: { name: "report-account", windowSec: 60 * 60, max: 20 },
   anonIp: { name: "report-anon-ip", windowSec: 60 * 60, max: 300, challengeAfter: 10 },
+  // A saved report that arrives again because its answer got lost. Counted apart from report-ip: it
+  // needs no ALTCHA, so one report sent over and over would use up the limit of the whole network.
+  repeatIp: { name: "report-repeat-ip", windowSec: 60 * 60, max: 300 },
   // Raised alongside report-ip so duplicate checks keep working on shared Wi-Fi.
   nearbyIp: { name: "nearby-ip", windowSec: 60 * 60, max: 600 },
 } satisfies Record<string, Rule>;

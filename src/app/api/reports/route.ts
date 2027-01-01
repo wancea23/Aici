@@ -15,6 +15,7 @@ import {
   checkSignedInReportLimit,
   reportBlockedMessage,
   reportChallengeMessage,
+  reportRateRules,
 } from "@/features/reports/rate-limit";
 import { requireStaffApi } from "@/features/staff/dal";
 import { limitKey } from "@/server/http/request";
@@ -69,17 +70,10 @@ async function handlePost(req: NextRequest) {
   }
   const citizen = anonymous ? null : signedIn;
 
-  if (citizen) {
-    const gate = await checkSignedInReportLimit(ipKey, citizen.id, { peek, hit });
-    if (!gate.ok) {
-      return tooMany(gate.retryAfter, reportBlockedMessage(gate.scope, waitText(gate.retryAfter)));
-    }
-  } else {
-    // Reject already-capped IPs before reading the multipart body.
-    const ipState = await peek(rules.reportIp, ipKey);
-    if (ipState.blocked) {
-      return tooMany(ipState.retryAfter, reportBlockedMessage("ip", waitText(ipState.retryAfter)));
-    }
+  // Reject already-capped IPs before reading the multipart body.
+  const ipState = await peek(rules.reportIp, ipKey);
+  if (ipState.blocked) {
+    return tooMany(ipState.retryAfter, reportBlockedMessage("ip", waitText(ipState.retryAfter)));
   }
 
   // Not a form, or cut off for being too big without saying so in its header (chunked upload).
@@ -87,16 +81,27 @@ async function handlePost(req: NextRequest) {
   if (!form) return NextResponse.json({ error: "date invalide" }, { status: 400 });
 
   // Sent again because the answer got lost: already saved, so it only gets the same answer, without
-  // a second ALTCHA or a second round of photo cleaning.
+  // a second ALTCHA, a second round of photo cleaning or a place from the account's 20 an hour.
   const key = form.get("key");
   const keyed = typeof key === "string" && isUuid(key);
   const id = keyed ? idFromKey(key, citizen?.id) : randomUUID();
   if (keyed) {
     const [saved] = await withAccess({ citizenId: citizen?.id }, (tx) => tx`select 1 from reports where id = ${id}`);
-    if (saved) return NextResponse.json({ id }, { status: 201 });
+    if (saved) {
+      const repeats = await hit(reportRateRules.repeatIp, ipKey);
+      if (repeats.blocked) {
+        return tooMany(repeats.retryAfter, reportBlockedMessage("ip", waitText(repeats.retryAfter)));
+      }
+      return NextResponse.json({ id }, { status: 201 });
+    }
   }
 
-  if (!citizen) {
+  if (citizen) {
+    const gate = await checkSignedInReportLimit(ipKey, citizen.id, { peek, hit });
+    if (!gate.ok) {
+      return tooMany(gate.retryAfter, reportBlockedMessage(gate.scope, waitText(gate.retryAfter)));
+    }
+  } else {
     const rawAltcha = form.get("altcha");
     const altcha = typeof rawAltcha === "string" && rawAltcha.length > 0 ? rawAltcha : undefined;
     const gate = await checkAnonymousReportLimit(ipKey, altcha, { peek, hit, hitFree, verifyAltcha });
@@ -151,30 +156,28 @@ async function handlePost(req: NextRequest) {
 
   // One transaction, so a report is never saved without its photo. Row-level security (see
   // db/init.sql) checks that an anonymous submission's citizen_id is null and a signed-in
-  // citizen's is their own, matching the value inserted here either way. Both inserts go out
-  // together and the database still runs them in this order, so the photo's policy sees the report.
-  // "on conflict do nothing" is for the same report arriving twice at once: the second one waits for
-  // the first and then adds nothing.
-  await withAccess({ citizenId: citizen?.id }, (tx) =>
-    Promise.all([
-      tx`
-        insert into reports (id, category, description, location, geom, citizen_id)
-        values (
-          ${id}, ${category},
-          ${encryptText(description, `report:${id}:description`)},
-          ${encryptText(`${lat},${lng}`, `report:${id}:location`)},
-          ST_SetSRID(ST_MakePoint(${coarse(lng)}, ${coarse(lat)}), 4326),
-          ${citizen?.id ?? null}
-        )
-        on conflict do nothing
-      `,
-      tx`
-        insert into report_photos (report_id, data, sha256)
-        values (${id}, ${encryptBytes(clean, `report:${id}:photo`)}, ${photoFingerprint(clean)})
-        on conflict do nothing
-      `,
-    ])
-  );
+  // citizen's is their own, matching the value inserted here either way.
+  await withAccess({ citizenId: citizen?.id }, async (tx) => {
+    const [added] = await tx`
+      insert into reports (id, category, description, location, geom, citizen_id)
+      values (
+        ${id}, ${category},
+        ${encryptText(description, `report:${id}:description`)},
+        ${encryptText(`${lat},${lng}`, `report:${id}:location`)},
+        ST_SetSRID(ST_MakePoint(${coarse(lng)}, ${coarse(lat)}), 4326),
+        ${citizen?.id ?? null}
+      )
+      on conflict do nothing
+      returning id
+    `;
+    // The id exists already: the same report came twice at once, or it was rejected meanwhile, which
+    // hides a report without an account from the check above. Its photo is saved too.
+    if (!added) return;
+    await tx`
+      insert into report_photos (report_id, data, sha256)
+      values (${id}, ${encryptBytes(clean, `report:${id}:photo`)}, ${photoFingerprint(clean)})
+    `;
+  });
 
   return NextResponse.json({ id }, { status: 201 });
 }

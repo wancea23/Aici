@@ -162,12 +162,14 @@ test("pages that show personal data carry the content security policy too", asyn
 // Sends a report like the form does, at a place no other test looks at.
 const photoFile = sharp({ create: { width: 80, height: 80, channels: 3, background: "#46648a" } }).jpeg().toBuffer();
 
-async function sendReport(opts: { description?: string; key?: string; cookie?: string; path?: string; ip?: string }) {
+type Sent = { description?: string; key?: string; cookie?: string; path?: string; ip?: string; photo?: Buffer };
+
+async function sendReport(opts: Sent) {
   const form = new FormData();
   const fields = { category: "groapa", description: opts.description ?? "", lat: "46.2", lng: "28.3" };
   for (const [k, v] of Object.entries(fields)) form.set(k, v);
   if (opts.key) form.set("key", opts.key);
-  form.set("photo", new Blob([new Uint8Array(await photoFile)], { type: "image/jpeg" }), "p.jpg");
+  form.set("photo", new Blob([new Uint8Array(opts.photo ?? (await photoFile))], { type: "image/jpeg" }), "p.jpg");
   const res = await fetch(`${BASE_URL}${opts.path ?? "/api/reports"}`, {
     method: "POST",
     headers: { Origin: ORIGIN, "X-Forwarded-For": opts.ip ?? testIp(), ...(opts.cookie ? { Cookie: opts.cookie } : {}) },
@@ -244,6 +246,49 @@ test("a second try needs no second ALTCHA", async () => {
   assert.equal((await sendReport({ ...report, key: randomUUID() })).status, 400, "a new report is asked for one");
   const again = await sendReport(report);
   assert.deepEqual([again.status, again.data.id], [201, first.data.id]);
+});
+
+test("a saved report sent again gets its code, also when the hour is full or the report was rejected", async () => {
+  const { default: sql } = await loadOwner();
+  const citizen = await newCitizen();
+  const { cookie } = await newCitizenSession(citizen.id);
+  const limit = `report-account:${citizen.id}`;
+  const last = { key: randomUUID(), cookie };
+  const first = await sendReport(last);
+  await sql`update staff_rate_limits set attempts = 20 where rate_key = ${limit}`;
+  const again = await sendReport(last);
+  assert.deepEqual([again.status, again.data.id], [201, first.data.id], "the 20th report of the hour");
+  // the photo is not opened a second time, so a full queue of photos can't stop this answer
+  assert.equal((await sendReport({ ...last, photo: Buffer.from("not a photo") })).data.id, first.data.id);
+
+  // that opens no door for a 21st one
+  const before = await countReports();
+  const more = await sendReport({ ...last, key: randomUUID() });
+  assert.equal(more.status, 429);
+  assert.match(more.data.error!, /limita de 20 de sesizări/);
+  assert.equal((await sendReport({ cookie })).status, 429, "and none without a key");
+  assert.equal(await countReports(), before);
+  await sql`delete from staff_rate_limits where rate_key = ${limit}`;
+
+  // Repeats have an hourly limit of their own, and take nothing from the one the network shares.
+  const repeated = { key: randomUUID(), ip: testIp() };
+  const attempts = async (rule: string) =>
+    (await sql`select attempts from staff_rate_limits where rate_key = ${`${rule}:${repeated.ip}`}`)[0]?.attempts;
+  for (let i = 0; i < 3; i++) assert.equal((await sendReport(repeated)).status, 201);
+  assert.deepEqual([await attempts("report-ip"), await attempts("report-repeat-ip")], [1, 2]);
+  await sql`update staff_rate_limits set attempts = 300 where rate_key = ${`report-repeat-ip:${repeated.ip}`}`;
+  assert.equal((await sendReport(repeated)).status, 429);
+  assert.equal((await sendReport({ ip: repeated.ip })).status, 201, "a new report still goes through");
+
+  // Rejected before the second try arrives. Without an account such a report is hidden from everybody.
+  for (const report of [{ key: randomUUID() }, { key: randomUUID(), cookie }]) {
+    const sent = await sendReport(report);
+    await sql`update reports set status = 'respins' where id = ${sent.data.id!}`;
+    const count = await countReports();
+    const second = await sendReport(report);
+    assert.deepEqual([second.status, second.data], [201, { id: sent.data.id }]);
+    assert.equal(await countReports(), count);
+  }
 });
 
 test("the id or the key of someone else's report gives nothing away and changes nothing", async () => {
