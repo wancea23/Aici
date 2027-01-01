@@ -12,7 +12,7 @@ import {
   statusLabels,
   type Category,
   type Status,
-} from "@/features/reports/validation";
+} from "@/features/reports/labels";
 import { formatDate, howMany, timeAgo } from "@/ui/format";
 
 // A big duplicate group would otherwise fill the popup and load every photo at once.

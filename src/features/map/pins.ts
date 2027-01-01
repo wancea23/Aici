@@ -9,7 +9,7 @@ import {
   statusLabels,
   type Category,
   type Status,
-} from "@/features/reports/validation";
+} from "@/features/reports/labels";
 import { howMany } from "@/ui/format";
 
 // How pins and bubbles look. Without MapLibre, because the picture shown before the map draws the

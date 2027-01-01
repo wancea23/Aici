@@ -1,5 +1,5 @@
 import type { ReportEvent } from "@/features/reports/queries";
-import { statusColors, statusLabels, type Status } from "@/features/reports/validation";
+import { statusColors, statusLabels, type Status } from "@/features/reports/labels";
 import { formatDate } from "@/ui/format";
 
 // A report's history, oldest first, starting from the moment it was sent. Used by the panel

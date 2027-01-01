@@ -8,7 +8,7 @@ import Icon from "@/ui/Icon";
 import MapPreview, { pictures, wideScreen } from "@/features/map/MapPreview";
 import type { MapReport, Selection } from "@/features/map/ReportsMap";
 import { fitView, placePicture, type Size, type View } from "@/features/map/view";
-import { categories, categoryLabels, statusColors, statusLabels, statuses, type Status } from "@/features/reports/validation";
+import { categories, categoryLabels, statusColors, statusLabels, statuses, type Status } from "@/features/reports/labels";
 
 // The map needs the browser, so it only renders on the client.
 const ReportsMap = dynamic(() => import("@/features/map/ReportsMap"), {

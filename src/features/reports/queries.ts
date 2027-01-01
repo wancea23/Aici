@@ -5,7 +5,7 @@ import { staffEmails } from "@/features/staff/accounts";
 import { PAGE_SIZE, type BoardTotals, type BoardView } from "@/features/reports/board";
 import { ANSWER_DAYS } from "@/features/reports/deadline";
 import { parseStoredLocation } from "@/features/reports/location";
-import { closedStatuses, type Status } from "@/features/reports/validation";
+import { closedStatuses, type Status } from "@/features/reports/labels";
 import { shortCache } from "@/server/short-cache";
 
 export type ReportEvent = {

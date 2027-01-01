@@ -1,4 +1,4 @@
-import type { Category } from "@/features/reports/validation";
+import type { Category } from "@/features/reports/labels";
 
 // What was filled in on the report form, kept until the report is sent, so a reload or a look at
 // the map doesn't lose it. sessionStorage belongs to this tab and is gone when the tab closes.

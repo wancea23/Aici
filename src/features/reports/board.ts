@@ -1,4 +1,4 @@
-import { statuses, type Status } from "@/features/reports/validation";
+import { statuses, type Status } from "@/features/reports/labels";
 
 // What the city hall panel shows, kept in its address: /dashboard?status=nou&page=2, or ?code=72d91f04
 // for one report. So a refresh, the back button or a link sent to a colleague opens the same reports.

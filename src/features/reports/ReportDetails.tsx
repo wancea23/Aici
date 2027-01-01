@@ -8,7 +8,7 @@ import type { Report } from "@/features/reports/queries";
 import { formatCoords, googleMapsUrl, openStreetMapUrl } from "@/features/reports/location";
 import ReportTimeline from "@/features/reports/ReportTimeline";
 import { inputClass, labelClass, primaryButton } from "@/ui/themed-styles";
-import { statusLabels, statuses } from "@/features/reports/validation";
+import { statusLabels, statuses } from "@/features/reports/labels";
 import { reportCode } from "@/features/reports/board";
 import { answerDeadline, deadlineText } from "@/features/reports/deadline";
 import { dropSaved, emptyAnswer, keepUnsaved, readUnsaved, type UnsavedAnswer } from "@/features/reports/unsaved-answer";

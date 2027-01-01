@@ -7,7 +7,7 @@ import { createElement } from "lucide";
 import MapUnavailable from "@/features/map/MapUnavailable";
 import { pinShape } from "@/features/map/pins";
 import { chisinau, createMap } from "@/features/map/setup";
-import { categoryIcons, serviceArea, type Category } from "@/features/reports/validation";
+import { categoryIcons, serviceArea, type Category } from "@/features/reports/labels";
 
 export type Coords = { lat: number; lng: number };
 

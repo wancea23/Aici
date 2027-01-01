@@ -1,4 +1,4 @@
-import type { Status } from "@/features/reports/validation";
+import type { Status } from "@/features/reports/labels";
 
 // Class names copied from the Command Hub mockup (my_account_citizen_command_hub_variant),
 // light values first and the ones from its dark mode twin after dark:.
