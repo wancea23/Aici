@@ -1,6 +1,7 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import sharp from "sharp";
 
 const BASE_URL = (process.env.BASE_URL ?? "http://127.0.0.1:3000").replace(/\/$/, "");
@@ -158,6 +159,30 @@ test("legacy Romanian paths redirect permanently and invalid media IDs return 40
   assert.equal(typeof challenge.parameters?.nonce, "string");
   assert.equal(typeof challenge.parameters?.salt, "string");
   assert.equal(typeof challenge.signature, "string");
+});
+
+test("worker files are kept for a year under their version, and nothing else from the packages is served", async () => {
+  const versionOf = (name: string) => JSON.parse(readFileSync(`node_modules/${name}/package.json`, "utf8")).version;
+  const workers = {
+    [`/maplibre/${versionOf("maplibre-gl")}/maplibre-gl-worker.mjs`]: "/maplibre/maplibre-gl-worker.mjs",
+    [`/maplibre/${versionOf("maplibre-gl")}/maplibre-gl-shared.mjs`]: "/maplibre/maplibre-gl-shared.mjs",
+    [`/altcha/${versionOf("altcha")}/pbkdf2.js`]: "/altcha/pbkdf2.js",
+  };
+  for (const [current, unversioned] of Object.entries(workers)) {
+    const res = await fetch(`${BASE_URL}${current}`);
+    assert.equal(res.status, 200, current);
+    assert.match(res.headers.get("content-type") ?? "", /javascript/);
+    assert.match(res.headers.get("cache-control") ?? "", /max-age=31536000.*immutable/, current);
+
+    // the address from before, still asked for by pages that were open during an update
+    const old = await fetch(`${BASE_URL}${unversioned}`);
+    assert.equal(old.status, 200, unversioned);
+    assert.equal(old.headers.get("cache-control"), "no-cache", unversioned);
+    assert.equal(await old.text(), await res.text());
+
+    const other = await fetch(`${BASE_URL}${current.replace(/[^/]+$/, "package.json")}`);
+    assert.equal(other.status, 404);
+  }
 });
 
 test("CSRF, upload validation, and Moldova boundary checks block hostile submissions", async () => {

@@ -5,7 +5,7 @@ import * as maplibregl from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
 import { createElement } from "lucide";
 import MapUnavailable from "@/features/map/MapUnavailable";
-import { chisinau, createMap, mapStyle, pinShape, romanianLabels } from "@/features/map/setup";
+import { chisinau, createMap, pinShape } from "@/features/map/setup";
 import { categoryIcons, serviceArea, type Category } from "@/features/reports/validation";
 
 export type Coords = { lat: number; lng: number };
@@ -43,7 +43,6 @@ export default function LocationPicker({ value, category, focus, onPick, onReady
     const at = start.current;
     const m = createMap({
       container: box.current!,
-      style: mapStyle,
       center: at ? [at.lng, at.lat] : chisinau,
       zoom: at ? 16 : 11,
       maxBounds: [
@@ -52,7 +51,6 @@ export default function LocationPicker({ value, category, focus, onPick, onReady
       ],
       dragRotate: false,
       pitchWithRotate: false,
-      attributionControl: { compact: true },
     });
     ready.current(m !== null);
     if (!m) {
@@ -62,11 +60,6 @@ export default function LocationPicker({ value, category, focus, onPick, onReady
     m.touchZoomRotate.disableRotation();
     m.keyboard.disableRotation();
     m.addControl(new maplibregl.NavigationControl({ showCompass: false }), "top-left");
-    m.on("load", () => {
-      romanianLabels(m);
-      // the credits start open and cover a quarter of this small map, the (i) button still shows them
-      m.getContainer().querySelector(".maplibregl-ctrl-attrib")?.classList.remove("maplibregl-compact-show");
-    });
     m.on("click", (e) => pick.current({ lat: e.lngLat.lat, lng: e.lngLat.lng }));
     map.current = m;
 
