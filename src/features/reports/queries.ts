@@ -184,7 +184,24 @@ export async function countReports(): Promise<BoardTotals> {
 // report it belongs to. Staff only — the caller must have already checked that with
 // requireStaffApi/requireStaffPage.
 export async function listReports({ filter, page, code }: BoardView = { filter: null, page: 1 }): Promise<Report[]> {
+  // The order of the list. The id decides between reports from the same moment, so none is on two
+  // pages or on none.
+  const order = (sql: postgres.Sql) =>
+    filter === "overdue" ? sql`r.created_at, r.id` : sql`r.created_at desc, r.id desc`;
+  // The ids of the page first, and the rest only for those. In one query Postgres also worked out the
+  // photo, the members and the history of every report on the pages before this one.
   const rows = await withAccess({ staff: true }, (sql) => sql`
+    with page as materialized (
+      select r.id from reports r
+      where r.duplicate_of is null
+        ${filter === "overdue" ? sql`and ${isOverdue(sql)}` : filter ? sql`and r.status = ${filter}` : sql``}
+        ${code ? sql`and r.id = any(array(
+          select coalesce(m.duplicate_of, m.id) from reports m
+          where m.id between ${`${code}-0000-0000-0000-000000000000`} and ${`${code}-ffff-ffff-ffff-ffffffffffff`}
+        ))` : sql``}
+      order by ${order(sql)}
+      limit ${PAGE_SIZE} offset ${(page - 1) * PAGE_SIZE}
+    )
     select r.id, r.category, r.description, r.location, r.status,
            ST_Y(r.geom) as lat, ST_X(r.geom) as lng, r.created_at,
            p.sha256 as photo_sha256, p.created_at as photo_at,
@@ -192,17 +209,10 @@ export async function listReports({ filter, page, code }: BoardView = { filter: 
              select m.id::text from reports m where m.duplicate_of = r.id order by m.created_at
            ) as members,
            ${eventsOf(sql, true)} as events
-    from reports r
+    from page
+    join reports r on r.id = page.id
     left join report_photos p on p.report_id = r.id
-    where r.duplicate_of is null
-      ${filter === "overdue" ? sql`and ${isOverdue(sql)}` : filter ? sql`and r.status = ${filter}` : sql``}
-      ${code ? sql`and r.id in (
-        select coalesce(m.duplicate_of, m.id) from reports m
-        where m.id between ${`${code}-0000-0000-0000-000000000000`} and ${`${code}-ffff-ffff-ffff-ffffffffffff`}
-      )` : sql``}
-    -- the id decides between reports from the same moment, so none is on two pages or on none
-    order by ${filter === "overdue" ? sql`r.created_at, r.id` : sql`r.created_at desc, r.id desc`}
-    limit ${PAGE_SIZE} offset ${(page - 1) * PAGE_SIZE}
+    order by ${order(sql)}
   `);
 
   const authorIds = new Set<string>();
