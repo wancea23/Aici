@@ -105,8 +105,9 @@ export function passwordResetMail(email: string, link: string, minutes: number):
   };
 }
 
-// Sent after a reset, so the owner notices if it wasn't them.
-export function passwordChangedMail(email: string, base: string): Mail {
+// Sent after a reset, so the owner notices if it wasn't them. disconnected: the social logins the
+// reset took off. Clicking one again before the password could open a second, empty account.
+export function passwordChangedMail(email: string, base: string, disconnected: string[] = []): Mail {
   return {
     to: email,
     subject: "Parola contului Aici a fost schimbată",
@@ -115,6 +116,11 @@ export function passwordChangedMail(email: string, base: string): Mail {
       "",
       `Parola contului Aici cu adresa ${email} a fost schimbată, iar contul a fost deconectat de pe toate dispozitivele.`,
       `Dacă ai fost tu, te poți conecta cu parola nouă: ${base}/sign-in`,
+      ...(disconnected.length > 0
+        ? [
+            `Am deconectat și ${disconnected.join(" și ")} de la cont. Intră întâi cu parola nouă, apoi refă legătura din Setări cont: ${base}/profile#setari`,
+          ]
+        : []),
       `Dacă nu ai fost tu, cere imediat o parolă nouă: ${base}/forgot-password`,
       "",
       "Echipa Aici",
@@ -154,7 +160,7 @@ export function oauthLinkMail(email: string, providerLabel: string, linked: bool
       "",
       linked
         ? `Contul tău Aici (${email}) poate fi folosit acum și pentru conectare cu ${providerLabel}.`
-        : `Conectarea cu ${providerLabel} a fost eliminată din contul tău Aici (${email}).`,
+        : `Conectarea cu ${providerLabel} a fost eliminată din contul tău Aici (${email}), iar celelalte dispozitive au fost deconectate.`,
       `Dacă nu ai fost tu, verifică imediat setările contului: ${base}/profile#setari`,
       "",
       "Echipa Aici",

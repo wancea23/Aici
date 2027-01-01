@@ -14,7 +14,9 @@ const tokenShape = /^[A-Za-z0-9_-]{43}$/;
 async function setCookie(kind: AccountKind, value: string, maxAge: number) {
   (await cookies()).set(challengeCookie(kind), value, {
     httpOnly: true,
-    sameSite: "strict",
+    // Lax for citizens: they also get here from Google's page, and then the browser leaves a Strict
+    // cookie out of the next page, which shows the password form again instead of the code
+    sameSite: kind === "citizen" ? "lax" : "strict",
     secure: process.env.NODE_ENV === "production",
     path: "/",
     maxAge,
@@ -37,11 +39,6 @@ export async function openLoginChallenge(kind: AccountKind, userId: string, db: 
     values (${hash}, ${kind}, ${userId}, now() + ${CHALLENGE_SEC}::int * interval '1 second')
   `;
   return () => setCookie(kind, token, CHALLENGE_SEC);
-}
-
-export async function startLoginChallenge(kind: AccountKind, userId: string) {
-  const giveCookie = await openLoginChallenge(kind, userId);
-  await giveCookie();
 }
 
 export async function currentLoginChallenge(kind: AccountKind): Promise<{ id: string; userId: string } | null> {

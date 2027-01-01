@@ -3,6 +3,7 @@ import { z } from "zod";
 import { OAUTH_PROVIDERS, providerLabels } from "@/features/oauth/providers";
 import { unlinkIdentity } from "@/features/oauth/store";
 import { auditCitizen } from "@/features/citizens/accounts";
+import { confirmOwner } from "@/features/citizens/reauth";
 import { currentCitizen } from "@/features/citizens/session";
 import { appUrl, canSendMail, oauthLinkMail, sendMail } from "@/server/mail";
 import { readJson } from "@/server/http/read-json";
@@ -14,8 +15,12 @@ export const runtime = "nodejs";
 
 const input = z.object({
   provider: z.enum(OAUTH_PROVIDERS),
+  password: z.string().min(1).max(1024).optional(),
+  code: z.string().trim().min(1).max(32).optional(),
 });
 
+// Signs the other devices out too, so somebody at a borrowed browser could throw the owner out and
+// stay in. That's why the owner is confirmed first, like for connecting.
 async function handlePost(req: Request) {
   if (!sameOrigin(req)) return fail(403, "Cerere respinsă.");
 
@@ -24,7 +29,10 @@ async function handlePost(req: Request) {
 
   const parsed = input.safeParse(await readJson(req));
   if (!parsed.success) return fail(400, "Furnizor invalid.");
-  const { provider } = parsed.data;
+  const { provider, ...proof } = parsed.data;
+
+  const refused = await confirmOwner(citizen.id, "citizen.oauth_unlink", proof);
+  if (refused) return refused;
 
   const outcome = await unlinkIdentity(citizen.id, provider);
   if (outcome === "not_linked") {

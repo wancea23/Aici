@@ -206,7 +206,25 @@ test("while PUBLIC_DETAILS is off no description and no photo reaches the public
     assert.ok(groups.every((g) => g.description === ""), "the duplicate check gives no description");
     assert.ok(!(await (await fetch(`${base}/map`)).text()).includes(text), "nor does the map");
     assert.equal((await fetch(`${base}/api/media/${open}`)).status, 404, "nor the photo");
+
+    const { cookie } = await newCitizenSession((await newCitizen()).id);
+    const profile = await (await fetch(`${base}/profile`, { headers: { Cookie: cookie } })).text();
+    assert.ok(profile.includes("le puteți deschide doar tu și primăria"), "the profile says the photos are private");
   });
+});
+
+test("the export has whole photo addresses, and the profile says who can open them", async () => {
+  const citizen = await newCitizen();
+  const { cookie } = await newCitizenSession(citizen.id);
+  const id = await newReport(citizen.id);
+
+  const { reports } = (await call("/api/citizen/export", { cookie })).data as { reports: { photo: string }[] };
+  assert.equal(reports[0].photo, `${ORIGIN}/api/media/${id}`, "the file is opened far from the site");
+
+  const stranger = await fetch(reports[0].photo);
+  assert.equal(stranger.status, 200, "the running server has PUBLIC_DETAILS on");
+  const profile = (await call("/profile", { cookie })).text;
+  assert.ok(profile.includes("le poate vedea oricine pe hartă") && !profile.includes("doar tu"), "the profile promises a private photo");
 });
 
 test("an old row with an exact point is still rounded on the public map", async () => {

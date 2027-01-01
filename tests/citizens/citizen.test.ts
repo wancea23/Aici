@@ -61,6 +61,11 @@ test("password reset mails", async () => {
   assert.ok(changed.text.includes("https://aici.example/sign-in"));
   assert.ok(changed.text.includes("https://aici.example/forgot-password"));
   assert.ok(!changed.text.includes("token"));
+  assert.ok(!changed.text.includes("Google"), "nothing was connected, so nothing to say about it");
+
+  const both = passwordChangedMail("ion@mail.md", "https://aici.example", ["Google", "GitHub"]);
+  assert.ok(both.text.includes("Google și GitHub"));
+  assert.ok(both.text.includes("https://aici.example/profile#setari"));
 });
 
 test("without SMTP, development prints the mail instead", async () => {

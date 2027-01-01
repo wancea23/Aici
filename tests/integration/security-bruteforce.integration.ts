@@ -1,7 +1,7 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  PASSWORD, call, loadCrypto, loadOwner, loadTokens, newCitizen, newCitizenSession, newReport, newStaff, newStaffSession, testIp,
+  ORIGIN, PASSWORD, call, loadCrypto, loadOwner, loadTokens, newCitizen, newCitizenSession, newReport, newStaff, newStaffSession, testIp,
 } from "./security-helpers";
 
 after(async () => {
@@ -100,7 +100,10 @@ test("the data export, the duplicate check and the social sign in have a ceiling
   await setAttempts(`nearby-ip:${ip}`, 600);
   assert.equal((await call("/api/reports/nearby?category=groapa&lat=47.02&lng=28.83", { ip })).status, 429);
   await setAttempts(`oauth-start-ip:${ip}`, 60);
-  assert.equal((await call("/api/citizen/oauth/google", { ip })).status, 429);
+  // the browser opens this one itself, so the refusal is our sign in page and not a 429 in JSON
+  const refused = await call("/api/citizen/oauth/google", { ip });
+  assert.equal(refused.location, `${ORIGIN}/sign-in?oauth_error=too_many&provider=google`);
+  assert.deepEqual(refused.headers.getSetCookie(), [], "nothing was started");
 });
 
 test("deleting an account needs the password and the word, and takes everything personal with it", async () => {

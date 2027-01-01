@@ -7,6 +7,8 @@ import { fail, json, tooMany } from "@/server/http/responses";
 import { peek, recordFailure, rules } from "@/server/security/rate-limit";
 import { hashPassword, validateNewPassword } from "@/server/security/password";
 import { auditCitizen, findPasswordReset, redeemPasswordReset } from "@/features/citizens/accounts";
+import { providerLabels } from "@/features/oauth/labels";
+import { listCitizenIdentities } from "@/features/oauth/store";
 import { appUrl, canSendMail, passwordChangedMail, sendMail } from "@/server/mail";
 import { safeRoute } from "@/server/http/safe-route";
 
@@ -38,6 +40,8 @@ async function handlePost(req: Request) {
   const problem = await validateNewPassword(parsed.data.password, reset.email, "citizen");
   if (problem) return fail(400, problem);
 
+  // the reset disconnects these, and the email and the page have to say so
+  const disconnected = (await listCitizenIdentities(reset.userId)).map((item) => providerLabels[item.provider]);
   if (!(await redeemPasswordReset(reset, await hashPassword(parsed.data.password)))) {
     return fail(400, EXPIRED);
   }
@@ -47,14 +51,14 @@ async function handlePost(req: Request) {
   if (base && canSendMail()) {
     after(async () => {
       try {
-        await sendMail(passwordChangedMail(reset.email, base));
+        await sendMail(passwordChangedMail(reset.email, base, disconnected));
       } catch (err) {
         console.error("password changed email failed", err);
       }
     });
   }
 
-  return json({ done: true });
+  return json({ done: true, disconnected });
 }
 
 export const POST = safeRoute(handlePost);

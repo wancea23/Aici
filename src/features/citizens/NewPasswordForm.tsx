@@ -16,6 +16,7 @@ export default function NewPasswordForm({ token, email }: { token: string; email
   const [expired, setExpired] = useState(false);
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState(false);
+  const [disconnected, setDisconnected] = useState<string[]>([]);
   const [reveal, setReveal] = useState(false);
 
   async function submit(e: React.FormEvent) {
@@ -31,7 +32,10 @@ export default function NewPasswordForm({ token, email }: { token: string; email
     const res = await sendJson("/api/citizen/reset", { token, password });
     setBusy(false);
 
-    if (res.ok) return setDone(true);
+    if (res.ok) {
+      setDisconnected((res.data.disconnected as string[] | undefined) ?? []);
+      return setDone(true);
+    }
     setError(res.data.error ?? "A apărut o eroare.");
     setExpired(res.data.error?.includes("nu mai este valabil") ?? false);
   }
@@ -42,7 +46,13 @@ export default function NewPasswordForm({ token, email }: { token: string; email
         <p className="rounded-lg bg-primary/10 p-space-md text-primary">
           Parola e schimbată. Te-am deconectat de pe toate dispozitivele.
         </p>
-        <Link href="/sign-in" className={`${primaryButton} block text-center`}>
+        {disconnected.length > 0 && (
+          <p className="text-on-surface-variant">
+            Am deconectat și {disconnected.join(" și ")} de la cont. Intră întâi cu parola nouă, apoi refă legătura
+            din Setări cont.
+          </p>
+        )}
+        <Link href="/sign-in" className={`${primaryButton} flex items-center justify-center`}>
           Conectează-te
         </Link>
       </div>
