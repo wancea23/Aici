@@ -13,6 +13,8 @@ export type ReportEvent = {
   status: string;
   previous: string;
   note: string;
+  // the message is stored but can't be decrypted
+  damaged?: boolean;
   at: string;
   // who wrote it, only in the panel
   by?: string;
@@ -29,6 +31,8 @@ export type Report = {
   lng: number;
   // staff only: true when lat/lng came from the encrypted exact location, false for older rows
   exactLocation?: boolean;
+  // staff only: stored but can't be decrypted, so the panel can say it instead of showing nothing
+  damaged?: { description: boolean; location: boolean };
   created_at: string;
   // reports grouped under this one, oldest first
   members: string[];
@@ -108,14 +112,18 @@ function eventsOf(sql: postgres.Sql, withAuthor: boolean) {
 }
 
 function readEvents(events: RawEvent[], authors?: Map<string, string>): ReportEvent[] {
-  return events.map((e) => ({
-    id: e.id,
-    status: e.status,
-    previous: e.previous,
-    note: e.note ? readText(e.note, `event:${e.id}:note`) : "",
-    at: new Date(e.at).toISOString(),
-    ...(authors ? { by: (e.staff_id && authors.get(e.staff_id)) || "" } : {}),
-  }));
+  return events.map((e) => {
+    const note = e.note ? readText(e.note, `event:${e.id}:note`) : "";
+    return {
+      id: e.id,
+      status: e.status,
+      previous: e.previous,
+      note: note ?? "",
+      ...(note === null ? { damaged: true } : {}),
+      at: new Date(e.at).toISOString(),
+      ...(authors ? { by: (e.staff_id && authors.get(e.staff_id)) || "" } : {}),
+    };
+  });
 }
 
 // One citizen's own submissions, most recent first. Status already reflects the whole
@@ -145,16 +153,16 @@ export async function listReportsForCitizen(citizenId: string, limit = 100): Pro
 }
 
 export function readDescription(id: string, value: string) {
-  return readText(value, `report:${id}:description`);
+  return readText(value, `report:${id}:description`) ?? "";
 }
 
-// One row that can't be decrypted shouldn't take a whole page down.
-function readText(value: string, context: string) {
+// One row that can't be decrypted shouldn't take a whole page down: null means it is damaged.
+function readText(value: string, context: string): string | null {
   try {
     return decryptText(value, context);
   } catch (err) {
     console.error("could not decrypt", context, err);
-    return "";
+    return null;
   }
 }
 
@@ -185,11 +193,29 @@ export async function countReports(): Promise<BoardTotals> {
   return totals;
 }
 
-// One page of the panel, newest first. One entry per group, its first report, with the ids of the
-// ones grouped under it. Staff only — the caller must have already checked that with
+// One page of the panel, newest first, or the longest overdue first in that filter. One entry per
+// group, its first report, with the ids of the ones grouped under it. A code finds the group of the
+// report it belongs to. Staff only — the caller must have already checked that with
 // requireStaffApi/requireStaffPage.
-export async function listReports({ filter, page }: BoardView = { filter: null, page: 1 }): Promise<Report[]> {
+export async function listReports({ filter, page, code }: BoardView = { filter: null, page: 1 }): Promise<Report[]> {
+  // The order of the list. The id decides between reports from the same moment, so none is on two
+  // pages or on none.
+  const order = (sql: postgres.TransactionSql) =>
+    filter === "overdue" ? sql`r.created_at, r.id` : sql`r.created_at desc, r.id desc`;
+  // The ids of the page first, and the rest only for those. In one query Postgres also worked out the
+  // photo, the members and the history of every report on the pages before this one.
   const rows = await withAccess({ staff: true }, (sql) => sql`
+    with page as materialized (
+      select r.id from reports r
+      where r.duplicate_of is null
+        ${filter === "overdue" ? sql`and ${isOverdue(sql)}` : filter ? sql`and r.status = ${filter}` : sql``}
+        ${code ? sql`and r.id = any(array(
+          select coalesce(m.duplicate_of, m.id) from reports m
+          where m.id between ${`${code}-0000-0000-0000-000000000000`} and ${`${code}-ffff-ffff-ffff-ffffffffffff`}
+        ))` : sql``}
+      order by ${order(sql)}
+      limit ${PAGE_SIZE} offset ${(page - 1) * PAGE_SIZE}
+    )
     select r.id, r.category, r.description, r.location, r.status,
            ST_Y(r.geom) as lat, ST_X(r.geom) as lng, r.created_at,
            p.sha256 as photo_sha256, p.created_at as photo_at,
@@ -197,13 +223,10 @@ export async function listReports({ filter, page }: BoardView = { filter: null, 
              select m.id::text from reports m where m.duplicate_of = r.id order by m.created_at
            ) as members,
            ${eventsOf(sql, true)} as events
-    from reports r
+    from page
+    join reports r on r.id = page.id
     left join report_photos p on p.report_id = r.id
-    where r.duplicate_of is null
-      ${filter === "overdue" ? sql`and ${isOverdue(sql)}` : filter ? sql`and r.status = ${filter}` : sql``}
-    -- the id decides between reports from the same moment, so none is on two pages or on none
-    order by r.created_at desc, r.id desc
-    limit ${PAGE_SIZE} offset ${(page - 1) * PAGE_SIZE}
+    order by ${order(sql)}
   `);
 
   const authorIds = new Set<string>();
@@ -212,7 +235,7 @@ export async function listReports({ filter, page }: BoardView = { filter: null, 
 
   // Plain objects with a string date, so they can be handed to client components.
   return rows.map((r) => {
-    const description = readDescription(r.id, r.description);
+    const description = readText(r.description, `report:${r.id}:description`);
     let lat: number = r.lat;
     let lng: number = r.lng;
     let exactLocation = false;
@@ -233,11 +256,13 @@ export async function listReports({ filter, page }: BoardView = { filter: null, 
     return {
       id: r.id,
       category: r.category,
-      description,
+      description: description ?? "",
       status: r.status,
       lat,
       lng,
       exactLocation,
+      // a stored location that gave no point, unlike an old row that never had one
+      damaged: { description: description === null, location: Boolean(r.location) && !exactLocation },
       created_at: new Date(r.created_at).toISOString(),
       members: r.members,
       events: readEvents(r.events, authors),

@@ -40,6 +40,96 @@ test("a status change: a reason for a rejection, an encrypted message, a line in
   assert.ok(!log.details.includes("Popescu"), "the log says there was a message, never what it said");
 });
 
+test("a page opened before a colleague's change can't undo it", async () => {
+  const { default: sql } = await loadOwner();
+  const colleague = await newStaffSession((await newStaff("operator")).id);
+  const late = await newStaffSession((await newStaff("operator")).id);
+  const id = await newReport(null);
+  const change = (cookie: string, body: unknown) => call(`/api/reports/${id}/status`, { method: "PATCH", body, cookie });
+  const history = async () => (await sql`select status from report_events where report_id = ${id} order by created_at`).map((e) => e.status);
+
+  assert.equal((await change(colleague.cookie, { status: "rezolvat", from: "nou" })).status, 200);
+  // the other page still shows Nou and its operator only writes a message
+  const refused = await change(late.cookie, { status: "nou", from: "nou", note: "Verificam" });
+  assert.equal(refused.status, 409);
+  assert.equal(refused.data.status, "rezolvat", "the answer says what the status is now");
+  assert.match(String(refused.data.error), /„Rezolvat”/);
+  assert.deepEqual(await history(), ["rezolvat"]);
+  // one who picked a status is told to pick it again, the form goes back to the real one
+  const picked = await change(late.cookie, { status: "in_lucru", from: "nou", note: "Echipa vine" });
+  assert.equal(picked.status, 409);
+  assert.match(String(picked.data.error), /Alege din nou statusul/);
+  // unless it is the one the colleague set
+  const same = await change(late.cookie, { status: "rezolvat", from: "nou", note: "Groapa e reparată" });
+  assert.match(String(same.data.error), /Verifică mesajul/);
+  assert.equal((await change(late.cookie, { status: "rezolvat", from: "rezolvat", note: "Verificam" })).status, 200);
+
+  // A page from before the form sent `from`: it can't undo anything either, but a message still goes.
+  const old = await change(late.cookie, { status: "nou", note: "Verificam" });
+  assert.equal(old.status, 409);
+  assert.match(String(old.data.error), /reîncarcă pagina/);
+  assert.equal((await change(late.cookie, { status: "rezolvat", note: "Verificam" })).status, 200);
+  assert.deepEqual(await history(), ["rezolvat", "rezolvat", "rezolvat"]);
+});
+
+test("of two changes at the same moment only one is saved", async () => {
+  const { default: sql } = await loadOwner();
+  const operators = [await newStaffSession((await newStaff()).id), await newStaffSession((await newStaff()).id)];
+  const id = await newReport(null);
+  let both: Promise<Awaited<ReturnType<typeof call>>[]>;
+  // The report is held until both requests wait for it, so neither can finish before the other starts.
+  await sql.begin(async (tx) => {
+    await tx`select 1 from reports where id = ${id} for update`;
+    both = Promise.all(
+      (["in_lucru", "rezolvat"] as const).map((status, i) =>
+        call(`/api/reports/${id}/status`, { method: "PATCH", body: { status, from: "nou" }, cookie: operators[i].cookie })
+      )
+    );
+    for (let waiting = 0, tries = 0; waiting < 2; tries++) {
+      assert.ok(tries < 100, "both requests should be waiting for the report by now");
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      [{ waiting }] = await sql<{ waiting: number }[]>`
+        select count(*)::int as waiting from pg_stat_activity
+        where datname = current_database() and cardinality(pg_blocking_pids(pid)) > 0
+      `;
+    }
+  });
+  assert.deepEqual((await both!).map((res) => res.status).sort(), [200, 409]);
+  assert.equal((await sql`select 1 from report_events where report_id = ${id}`).length, 1);
+});
+
+test("a save sent again because its answer got lost is written once", async () => {
+  const { default: sql } = await loadOwner();
+  const { cookie } = await newStaffSession((await newStaff("operator")).id);
+  const id = await newReport(null);
+  const body = { status: "in_lucru", from: "nou", note: "Echipa vine marti", saveId: randomUUID().toUpperCase() };
+  const send = () => call(`/api/reports/${id}/status`, { method: "PATCH", body, cookie });
+
+  const together = await Promise.all([send(), send()]);
+  assert.deepEqual([...together, await send()].map((res) => res.status), [200, 200, 200]);
+  const events = await sql`select id, note from report_events where report_id = ${id}`;
+  assert.equal(events.length, 1);
+  const { decryptText } = await loadCrypto();
+  assert.equal(decryptText(events[0].note, `event:${events[0].id}:note`), body.note);
+});
+
+test("a change that waited for a colleague's comes after it in the history", async () => {
+  const { default: sql } = await loadOwner();
+  const { cookie } = await newStaffSession((await newStaff("operator")).id);
+  const id = await newReport(null);
+  let waiting: ReturnType<typeof call>;
+  let colleagueDone: Date;
+  await sql.begin(async (tx) => {
+    await tx`select 1 from reports where id = ${id} for update`;
+    waiting = call(`/api/reports/${id}/status`, { method: "PATCH", body: { status: "in_lucru", from: "nou" }, cookie });
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    [{ at: colleagueDone }] = await tx`select clock_timestamp() as at`;
+  });
+  assert.equal((await waiting!).status, 200);
+  const [event] = await sql`select created_at from report_events where report_id = ${id}`;
+  assert.ok(event.created_at >= colleagueDone!, "written with the time it was saved, not the time it started waiting");
+});
+
 test("the panel opens any page and filter from its address, and a page past the end is the last one", async () => {
   const operator = await newStaff("operator");
   const { cookie } = await newStaffSession(operator.id);
@@ -52,6 +142,11 @@ test("the panel opens any page and filter from its address, and a page past the 
     assert.ok(res.text.includes(text), `${path} starts with the newest report`);
   }
   assert.ok(!(await call("/dashboard?status=rezolvat", { cookie })).text.includes(text));
+
+  const id = await newReport(null, "nou", `${text}-cod`);
+  const found = JSON.parse((await call(`/api/reports?code=${id.slice(0, 8)}`, { cookie })).text) as { id: string }[];
+  assert.deepEqual(found.map((r) => r.id), [id]);
+  assert.ok((await call(`/dashboard?code=${id.slice(0, 8)}`, { cookie })).text.includes(`${text}-cod`));
 
   const past = await call("/dashboard?status=respins&page=999999", { cookie });
   assert.equal(past.status, 307);

@@ -1,24 +1,11 @@
 import { closedStatuses, type Status } from "@/features/reports/validation";
-import { howMany } from "@/ui/format";
+import { chisinauDay, howMany } from "@/ui/format";
 
 // Article 60 of the Administrative Code gives an authority 30 days to finish a petition.
 // Terms run in calendar days, starting the day after the report.
 export const ANSWER_DAYS = 30;
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-
-const dayParts = new Intl.DateTimeFormat("en-GB", {
-  day: "numeric",
-  month: "numeric",
-  year: "numeric",
-  timeZone: "Europe/Chisinau",
-});
-
-// The calendar day it is in Chisinau at that moment, counted from 1970.
-function chisinauDay(ms: number) {
-  const p = Object.fromEntries(dayParts.formatToParts(ms).map((part) => [part.type, part.value]));
-  return Math.round(Date.UTC(Number(p.year), Number(p.month) - 1, Number(p.day)) / DAY_MS);
-}
 
 export type Deadline = { due: string; daysLeft: number };
 

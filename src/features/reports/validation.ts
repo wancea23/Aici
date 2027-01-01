@@ -95,6 +95,9 @@ export const statusInput = z
   .object({
     status: z.enum(statuses),
     note: z.string().trim().max(1000, "Mesajul poate avea cel mult 1000 de caractere.").optional().default(""),
+    // the status the operator was looking at, and the form's own id for this save
+    from: z.enum(statuses).optional(),
+    saveId: z.string().uuid().toLowerCase().optional(),
   })
   .refine((v) => v.status !== "respins" || v.note !== "", {
     message: "Scrie motivul respingerii. Cetățeanul îl vede.",

@@ -1,11 +1,13 @@
 "use client";
 
 import dynamic from "next/dynamic";
+import Form from "next/form";
 import Link from "next/link";
-import { useCallback, useEffect, useRef, useState } from "react";
-import { AlarmClock, ChevronLeft, ChevronRight, Inbox } from "lucide";
+import { useRouter } from "next/navigation";
+import { useCallback, useEffect, useState } from "react";
+import { AlarmClock, ChevronLeft, ChevronRight, Inbox, Search } from "lucide";
 import Icon from "@/ui/Icon";
-import ReportDetails, { DeadlinePill } from "@/features/reports/ReportDetails";
+import ReportDetails, { DeadlinePill, type SaveStep } from "@/features/reports/ReportDetails";
 import type { Report } from "@/features/reports/queries";
 import type { Selection } from "@/features/map/ReportsMap";
 import {
@@ -17,12 +19,15 @@ import {
   type Category,
   type Status,
 } from "@/features/reports/validation";
+import { dropUnsavedOfOthers } from "@/features/reports/unsaved-answer";
 import { formatDate, howMany, timeAgo } from "@/ui/format";
 import {
   boardHref,
+  CODE_PATTERN,
   countFor,
   PAGE_SIZE,
   pagesFor,
+  reportCode,
   type BoardFilter,
   type BoardTotals,
   type BoardView,
@@ -34,34 +39,51 @@ const ReportsMap = dynamic(() => import("@/features/map/ReportsMap"), {
   loading: () => <div className="h-full w-full animate-pulse bg-surface-container" />,
 });
 
-type Props = { reports: Report[]; totals: BoardTotals; view: BoardView };
+type Props = { reports: Report[]; totals: BoardTotals; view: BoardView; staffId: string };
 
 // reports is the open page, totals counts every report there is.
-export default function ReportsBoard({ reports, totals, view }: Props) {
+export default function ReportsBoard({ reports, totals, view, staffId }: Props) {
+  const router = useRouter();
   const [selection, setSelection] = useState<Selection>(null);
-  const mapBox = useRef<HTMLDivElement>(null);
+  // how the last save ended, shown over the page because the card can leave the list
+  const [notice, setNotice] = useState<{ text: string; failed?: boolean } | null>(null);
+
+  // What the server last said about a report's status. It is newer than the list, until the list is read again.
+  const [latest, setLatest] = useState<Record<string, { status: string; list: Report[] }>>({});
+  const shown = reports.map((r) => (latest[r.id]?.list === reports ? { ...r, status: latest[r.id].status } : r));
 
   const pickFromMap = useCallback((id: string) => setSelection({ id, from: "map" }), []);
 
-  function pickFromList(id: string) {
-    setSelection({ id, from: "list" });
-    const el = mapBox.current;
-    // the top bar is sticky (taller on phones, with the menu), so under it counts as hidden
-    const bar = document.querySelector("header")?.getBoundingClientRect().bottom ?? 0;
-    // no .maplibregl-map means the browser cannot draw it, and then there is nothing to scroll to
-    if (el?.querySelector(".maplibregl-map") && el.getBoundingClientRect().top < bar) {
-      el.scrollIntoView({ behavior: "smooth", block: "start" });
-    }
-  }
+  useEffect(() => dropUnsavedOfOthers(staffId), [staffId]);
 
-  // On wide screens the list sits next to the map, so bring the picked card into view.
+  // The card that was open closes and everything under it moves up, so the picked one goes to the top
+  // of the list. On narrow screens the list is under the map, and a tap on a pin should not leave the map.
   useEffect(() => {
-    if (selection?.from !== "map") return;
-    if (!window.matchMedia("(min-width: 1024px)").matches) return;
+    if (!selection) return;
+    if (selection.from === "map" && !window.matchMedia("(min-width: 1024px)").matches) return;
     document
       .getElementById(`r-${selection.id}`)
-      ?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      ?.scrollIntoView({ behavior: "smooth", block: "start" });
   }, [selection]);
+
+  useEffect(() => {
+    if (!notice) return;
+    const timer = setTimeout(() => setNotice(null), notice.failed ? 15_000 : 5_000);
+    return () => clearTimeout(timer);
+  }, [notice]);
+
+  function onSave(report: Report, step: SaveStep, status?: string) {
+    const code = reportCode(report.id);
+    if (status) setLatest((l) => ({ ...l, [report.id]: { status, list: reports } }));
+    if (step === "sending") setNotice(null);
+    if (step === "saved") setNotice({ text: `Salvat: sesizarea ${code}.` });
+    if (step === "lost") {
+      setNotice({ text: `Sesizarea ${code} nu s-a salvat. Textul e păstrat, deschide-o din nou.`, failed: true });
+    }
+    // After a conflict the list shows what the colleague wrote, but not with a filter on: there the
+    // report may not belong any more and the open card would disappear with the text in it.
+    if (step === "saved" || (step === "conflict" && !view.filter)) router.refresh();
+  }
 
   return (
     <>
@@ -81,13 +103,11 @@ export default function ReportsBoard({ reports, totals, view }: Props) {
             Termen depășit
           </FilterPill>
         )}
+        <CodeSearch key={view.code} code={view.code} />
       </nav>
 
-      <div className="grid gap-6 lg:h-[calc(100vh-10.5rem)] lg:min-h-[28rem] lg:grid-cols-5">
-        <div
-          ref={mapBox}
-          className="isolate h-80 scroll-mt-32 overflow-hidden lg:scroll-mt-20 rounded-xl border border-outline-variant/60 bg-surface-container-lowest shadow-sm lg:col-span-3 lg:h-full"
-        >
+      <div className="grid grid-cols-1 gap-6 lg:h-[calc(100vh-10.5rem)] lg:min-h-[28rem] lg:grid-cols-5">
+        <div className="isolate h-80 overflow-hidden rounded-xl border border-outline-variant/60 bg-surface-container-lowest shadow-sm lg:col-span-3 lg:h-full">
           <ReportsMap reports={reports} selection={selection} onPick={pickFromMap} />
         </div>
 
@@ -95,17 +115,22 @@ export default function ReportsBoard({ reports, totals, view }: Props) {
           <div className="flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-outline-variant py-12 text-center text-outline lg:col-span-2">
             <Icon node={Inbox} className="h-8 w-8" />
             <p className="font-body-sm text-body-sm text-on-surface-variant">
-              {view.filter ? "Nicio sesizare aici." : "Nicio sesizare încă."}
+              {view.code
+                ? `Nicio sesizare cu codul ${view.code}.`
+                : view.filter
+                  ? "Nicio sesizare aici."
+                  : "Nicio sesizare încă."}
             </p>
           </div>
         ) : (
           // the key starts every page from the top of the list
           <ul key={boardHref(view)} className="space-y-3 lg:col-span-2 lg:overflow-y-auto lg:p-1">
-            {reports.map((r) => (
-              <li key={r.id} id={`r-${r.id}`}>
+            {shown.map((r) => (
+              // the margin is for the sticky top bar, taller on phones where it holds the menu
+              <li key={r.id} id={`r-${r.id}`} className="scroll-mt-32 lg:scroll-mt-1">
                 <button
                   type="button"
-                  onClick={() => pickFromList(r.id)}
+                  onClick={() => setSelection({ id: r.id, from: "list" })}
                   aria-expanded={selection?.id === r.id}
                   className={
                     "flex w-full gap-3 rounded-xl border bg-surface-container-lowest p-2.5 text-left transition-[border-color,box-shadow] duration-200 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 " +
@@ -145,19 +170,32 @@ export default function ReportsBoard({ reports, totals, view }: Props) {
                           {howMany(r.members.length + 1, "sesizări")}
                         </span>
                       )}
+                      <span className="px-1 py-0.5 font-mono text-xs text-on-surface-variant">{reportCode(r.id)}</span>
                     </span>
                     {r.description && (
-                      <span className="mt-1 line-clamp-1 font-body-sm text-body-sm leading-snug text-on-surface-variant">
+                      <span className="mt-1 line-clamp-1 break-words font-body-sm text-body-sm leading-snug text-on-surface-variant">
                         {r.description}
                       </span>
                     )}
                   </span>
                 </button>
-                {selection?.id === r.id && <ReportDetails report={r} />}
+                {selection?.id === r.id && <ReportDetails report={r} staffId={staffId} onSave={onSave} />}
               </li>
             ))}
-            <Pager view={view} count={countFor(view.filter, totals)} />
+            {!view.code && <Pager view={view} count={countFor(view.filter, totals)} />}
           </ul>
+        )}
+      </div>
+
+      <div role="status" className="pointer-events-none fixed inset-x-4 bottom-4 z-40 flex justify-center">
+        {notice && (
+          <p
+            className={`rounded-full px-5 py-2.5 font-label-lg text-label-lg shadow-lg ${
+              notice.failed ? "bg-error-container text-on-error-container" : "bg-inverse-surface text-inverse-on-surface"
+            }`}
+          >
+            {notice.text}
+          </p>
         )}
       </div>
     </>
@@ -167,7 +205,7 @@ export default function ReportsBoard({ reports, totals, view }: Props) {
 // Shows only some of the reports, with how many there are in all. No prefetch, every one of these
 // would otherwise ask the server for a page nobody opened yet.
 function FilterPill({ filter, view, count, children }: { filter: BoardFilter | null; view: BoardView; count: number; children: React.ReactNode }) {
-  const active = view.filter === filter;
+  const active = view.filter === filter && !view.code;
   return (
     <Link
       href={boardHref({ filter, page: 1 })}
@@ -183,23 +221,51 @@ function FilterPill({ filter, view, count, children }: { filter: BoardFilter | n
   );
 }
 
+// Finds the report whose code a citizen names.
+function CodeSearch({ code }: { code?: string }) {
+  return (
+    <Form action="/dashboard" prefetch={false} role="search" className="relative">
+      <input
+        name="code"
+        required
+        defaultValue={code}
+        pattern={CODE_PATTERN}
+        title="Codul are 8 litere și cifre, de exemplu 72d91f04"
+        aria-label="Caută după codul sesizării"
+        placeholder="Cod sesizare"
+        autoComplete="off"
+        className="h-8 w-40 rounded-full border border-outline-variant/60 bg-surface-container-lowest pl-3 pr-9 font-body-sm text-body-sm text-on-surface outline-none placeholder:text-on-surface-variant hover:border-outline focus:border-primary focus:ring-1 focus:ring-primary"
+      />
+      <button
+        type="submit"
+        aria-label="Caută"
+        className="absolute right-0 top-0 grid h-8 w-9 place-items-center rounded-full text-on-surface-variant hover:text-on-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+      >
+        <Icon node={Search} className="h-4 w-4" />
+      </button>
+    </Form>
+  );
+}
+
 // The last row of the list, only when the reports don't fit on one page.
 function Pager({ view, count }: { view: BoardView; count: number }) {
   const pages = pagesFor(count);
   if (pages === 1) return null;
   const first = (view.page - 1) * PAGE_SIZE + 1;
+  // the overdue filter starts with the oldest
+  const [before, after] = view.filter === "overdue" ? ["Mai vechi", "Mai noi"] : ["Mai noi", "Mai vechi"];
   return (
     <li>
       <nav aria-label="Paginile listei" className="flex items-center justify-between gap-3">
         <PageLink view={view} page={view.page - 1} pages={pages}>
           <Icon node={ChevronLeft} className="h-4 w-4" />
-          Mai noi
+          {before}
         </PageLink>
         <span className="text-center font-body-sm text-body-sm text-on-surface-variant">
           {first}–{Math.min(first + PAGE_SIZE - 1, count)} din {count}
         </span>
         <PageLink view={view} page={view.page + 1} pages={pages}>
-          Mai vechi
+          {after}
           <Icon node={ChevronRight} className="h-4 w-4" />
         </PageLink>
       </nav>
