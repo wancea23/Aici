@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { sameOrigin } from "@/server/security/csrf";
+import { readJson } from "@/server/http/read-json";
 import { clientInfo } from "@/server/http/request";
 import { fail, json } from "@/server/http/responses";
 import { requireStaffApi } from "@/features/staff/dal";
@@ -19,7 +20,7 @@ async function handlePost(req: Request) {
   const auth = await requireStaffApi({ role: "admin" });
   if (!auth.ok) return auth.response;
 
-  const parsed = input.safeParse(await req.json().catch(() => null));
+  const parsed = input.safeParse(await readJson(req));
   if (!parsed.success) return fail(400, "Scrie un email valid și alege rolul.");
   const { email, role } = parsed.data;
 

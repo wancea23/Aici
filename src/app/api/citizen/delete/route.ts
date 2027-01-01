@@ -3,6 +3,7 @@ import { auditCitizen, findCitizenById } from "@/features/citizens/accounts";
 import { CONFIRM_WORD, confirmMatches } from "@/features/citizens/confirm-word";
 import { deleteCitizenAccount } from "@/features/citizens/personal-data";
 import { currentCitizen, endCitizenSession, signedInRecently } from "@/features/citizens/session";
+import { readJson } from "@/server/http/read-json";
 import { fail, json, tooMany } from "@/server/http/responses";
 import { sameOrigin } from "@/server/security/csrf";
 import { verifyPassword } from "@/server/security/password";
@@ -27,7 +28,7 @@ async function handlePost(req: Request) {
   const citizen = await currentCitizen();
   if (!citizen) return fail(401, "Autentifică-te din nou.");
 
-  const parsed = input.safeParse(await req.json().catch(() => null));
+  const parsed = input.safeParse(await readJson(req));
   if (!parsed.success) return fail(400, "Completează confirmarea pentru ștergerea contului.");
   if (!confirmMatches(parsed.data.confirm)) return fail(400, `Scrie ${CONFIRM_WORD} ca să confirmi.`);
 

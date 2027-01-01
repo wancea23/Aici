@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { sameOrigin } from "@/server/security/csrf";
+import { readJson } from "@/server/http/read-json";
 import { clientInfo } from "@/server/http/request";
 import { fail, json } from "@/server/http/responses";
 import { requireStaffApi } from "@/features/staff/dal";
@@ -37,7 +38,7 @@ async function handlePost(req: Request, { params }: { params: Promise<{ id: stri
   // Keeps an admin from locking themselves out, so there is always at least one admin left.
   if (id === auth.user.id) return fail(400, "Propriul cont se schimbă din pagina Contul meu.");
 
-  const parsed = input.safeParse(await req.json().catch(() => null));
+  const parsed = input.safeParse(await readJson(req));
   if (!parsed.success) return fail(400, "Acțiune necunoscută.");
   const data = parsed.data;
 

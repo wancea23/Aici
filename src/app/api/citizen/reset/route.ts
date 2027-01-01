@@ -1,6 +1,7 @@
 import { after } from "next/server";
 import { z } from "zod";
 import { sameOrigin } from "@/server/security/csrf";
+import { readJson } from "@/server/http/read-json";
 import { limitKey } from "@/server/http/request";
 import { fail, json, tooMany } from "@/server/http/responses";
 import { peek, recordFailure, rules } from "@/server/security/rate-limit";
@@ -21,7 +22,7 @@ const EXPIRED = "Linkul nu mai este valabil sau a fost deja folosit. Cere unul n
 async function handlePost(req: Request) {
   if (!sameOrigin(req)) return fail(403, "Cerere respinsă.");
 
-  const parsed = input.safeParse(await req.json().catch(() => null));
+  const parsed = input.safeParse(await readJson(req));
   if (!parsed.success) return fail(400, "Alege o parolă.");
   const ipKey = limitKey(req);
 

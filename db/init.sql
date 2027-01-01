@@ -220,6 +220,10 @@ create table if not exists staff_audit_log (
 
 create index if not exists staff_audit_created_idx on staff_audit_log (created_at desc);
 create index if not exists staff_audit_actor_idx on staff_audit_log (actor_id);
+-- The last sign in of each account on /admin. Without it the whole log is read for every account
+-- that never signed in, and the log only grows.
+create index if not exists staff_audit_login_idx on staff_audit_log (actor_id, created_at desc)
+  where action = 'auth.login' and status = 'success';
 
 -- The audit log is append only.
 create or replace function staff_audit_log_append_only() returns trigger as $$

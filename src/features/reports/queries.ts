@@ -81,7 +81,7 @@ export const cachedPublicReports = shortCache(15_000, (details: boolean) => list
 export type CitizenReport = Pick<Report, "id" | "category" | "description" | "status" | "lat" | "lng" | "created_at" | "events">;
 
 // A report's history as one json array, so the list stays a single query.
-function eventsOf(sql: postgres.Sql, withAuthor: boolean) {
+function eventsOf(sql: postgres.ISql, withAuthor: boolean) {
   return sql`
     coalesce((
       select json_agg(json_build_object(
@@ -146,7 +146,7 @@ function readText(value: string, context: string) {
 
 // The rule of answerDeadline() for the database: still open, and more than 30 calendar days in
 // Chisinau since the report. The integration test checks that the two agree.
-function isOverdue(sql: postgres.Sql) {
+function isOverdue(sql: postgres.ISql) {
   return sql`(
     r.status not in ${sql([...closedStatuses])}
     and (now() at time zone 'Europe/Chisinau')::date

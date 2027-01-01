@@ -220,3 +220,9 @@ test("a rejected report's photo is gone everywhere, and capitals in the link cha
 test("a report that isn't a form is a wrong request, not a server error", async () => {
   assert.equal((await post("/api/reports", { category: "groapa" })).status, 400);
 });
+
+test("a huge sign in is refused without checking the password in it", async () => {
+  const { email } = await newCitizen();
+  assert.equal((await post("/api/citizen/login", { email, password: "gresit" })).status, 401);
+  assert.equal((await post("/api/citizen/login", { email, password: "gresit", extra: "x".repeat(40_000) })).status, 400);
+});

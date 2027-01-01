@@ -20,3 +20,12 @@ test("the connection to Neon checks the certificate, a local database needs none
   assert.equal(poolOptions("postgresql://u:p@ep-x.eu-central-1.aws.neon.tech/db?sslmode=require").ssl, "verify-full");
   assert.equal(poolOptions("postgres://u:p@127.0.0.1:5432/db").ssl, undefined);
 });
+
+// The driver's own limits are 0 (wait forever) for a query and 20 seconds between two tries to connect.
+test("the wait for a silent database, and before trying it again, is limited", () => {
+  const { connect_timeout, query_timeout, queue_timeout, backoff } = poolOptions("postgres://u:p@127.0.0.1:5432/db");
+  assert.ok(query_timeout && query_timeout <= 10);
+  // A visitor who waits for the first connection must not be sent away before that try is over.
+  assert.ok(queue_timeout && connect_timeout && queue_timeout > connect_timeout && queue_timeout <= 15);
+  assert.ok(typeof backoff === "function" && backoff(1) < 0.1 && backoff(50) <= 1);
+});

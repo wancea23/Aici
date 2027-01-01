@@ -7,6 +7,7 @@ import { formatDay } from "@/ui/format";
 import { appUrl, canSendMail, sendMail, statusMail } from "@/server/mail";
 import { requireStaffApi } from "@/features/staff/dal";
 import { sameOrigin } from "@/server/security/csrf";
+import { readJson } from "@/server/http/read-json";
 import { clientInfo } from "@/server/http/request";
 import { fail, json } from "@/server/http/responses";
 import { audit } from "@/server/security/audit";
@@ -30,7 +31,7 @@ async function handlePatch(
     return fail(404, "sesizare inexistentă");
   }
 
-  const body = await req.json().catch(() => null);
+  const body = await readJson(req);
   const parsed = statusInput.safeParse(body);
   if (!parsed.success) {
     const noteIssue = parsed.error.issues.find((issue) => issue.path[0] === "note");
