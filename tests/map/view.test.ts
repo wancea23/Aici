@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { fitView, placePicture, toScreen, type Picture, type Size } from "../../src/features/map/view";
+import { fitInCss, fitView, placePicture, toScreen, type Picture, type Size } from "../../src/features/map/view";
 
 const phone = { width: 412, height: 615 };
 const near = (a: number, b: number) => assert.ok(Math.abs(a - b) < 0.01, `${a} is not ${b}`);
@@ -55,4 +55,27 @@ test("the picture lies under the pins, and is not used where it can't be", () =>
   assert.equal(placePicture(picture, { ...view, zoom: 8.5 }, phone), null, "smaller than the screen");
   assert.equal(placePicture(picture, { ...view, lng: 29.2 }, phone), null, "the view is next to it");
   assert.equal(placePicture(picture, { ...view, zoom: 13 }, phone), null, "too blurred");
+});
+
+// .map-picture in globals.css does these sums in the browser.
+test("CSS puts the picture where the script puts it", () => {
+  const tall: Picture = { lat: 47.02, lng: 28.85, zoom: 11, width: 1108, height: 1398, src: "" };
+  const wide: Picture = { ...tall, zoom: 11.5, width: 2966, height: 1648 };
+  const places = [
+    { lat: 46.987, lng: 28.764 },
+    { lat: 47.096, lng: 28.868 },
+  ];
+  for (const [size, picture, name] of [
+    [phone, tall, "tall"],
+    [{ width: 1350, height: 732 }, wide, "wide"],
+  ] as const) {
+    const css = fitInCss(places, tall, wide) as Record<string, string>;
+    const n = (key: string) => Number(css[`--${key}`]);
+    const world = Math.min((size.width - 80) / n("reach-x"), (size.height - 100) / n("reach-y"), 512 * 2 ** 15);
+    const place = placePicture(picture, fitView(places, size), size)!;
+    near(n(`${name}-width`) * world, place.width);
+    near(n(`${name}-height`) * world, place.height);
+    near(size.width / 2 + (n("middle-x") - n(`${name}-width`) / 2) * world, place.left);
+    near(size.height / 2 + 20 + (n("middle-y") - n(`${name}-height`) / 2) * world, place.top);
+  }
 });

@@ -55,6 +55,11 @@ then run through postgres.js against it, and `npm run db:migrate` was run on the
   anywhere on the page, from the same view, so nothing moves. If the picture does not reach the edges
   of the screen or would be enlarged more than 3 times, the map starts right away. Without a
   connection the picture stays, and the next touch tries again.
+  The picture is placed by CSS (`.map-picture`), so it shows before any script runs. The map's code is
+  fetched when the page is done and idle, except on 2G or with data saving on.
+- **Less script on every page**: names, colors and icons of reports are in
+  `src/features/reports/labels.ts`. The form checks stay in `validation.ts` on the server, with zod,
+  which used to come along into the browser.
 
   The pictures are in `src/features/map/pictures`. To make them again, open a MapLibre map with the
   style from `setup.ts`, in the middle, zoom and size written in `MapPreview.tsx` (the tall one at a
