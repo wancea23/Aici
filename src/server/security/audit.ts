@@ -1,6 +1,7 @@
 import "server-only";
 import type postgres from "postgres";
 import sql from "@/server/db/owner";
+import { describeError } from "@/server/http/incident";
 import type { ClientInfo } from "@/server/http/request";
 
 type AuditEntry = {
@@ -27,6 +28,6 @@ export async function audit(entry: AuditEntry, db = sql) {
     `;
   } catch (err) {
     if (db !== sql) throw err;
-    console.error("audit write failed", entry.action, err);
+    console.error("audit write failed", entry.action, describeError(err));
   }
 }
