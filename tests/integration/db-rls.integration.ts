@@ -402,7 +402,7 @@ test("A01: listReports decrypts exact coordinates for staff while listPublicRepo
     assert.equal(staffLegacy.lng, 28.841);
     assert.equal(staffLegacy.exactLocation, false);
 
-    const publicReports = await listPublicReports(false, 100);
+    const publicReports = await listPublicReports(100);
     const pub = publicReports.find((r) => r.id === openReportA);
     assert.ok(pub, "public listPublicReports should include seeded open report");
     assert.equal(pub.lat, 47.025);

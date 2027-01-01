@@ -78,6 +78,35 @@ function uiIcon(node: IconNode, attrs: Record<string, string | number>) {
   return createElement(node, attrs);
 }
 
+// The pins of the public map come without their descriptions, so search engines never get them with
+// the page. All of them are asked for once, when the first card opens. After a failure the next card
+// asks again.
+let publicDescriptions: Promise<Record<string, string>> | null = null;
+
+function loadPublicDescriptions() {
+  if (!publicDescriptions) {
+    publicDescriptions = fetch("/api/reports/descriptions").then((res) => {
+      if (!res.ok) throw new Error(`descriptions: ${res.status}`);
+      return res.json();
+    });
+    publicDescriptions.catch(() => (publicDescriptions = null));
+  }
+  return publicDescriptions;
+}
+
+// Hands over the report's description: at once if it came with the pin (staff), or when it arrives.
+// Without a description nothing is called.
+function withDescription(r: MapReport, show: (text: string) => void, failed?: () => void) {
+  if (r.description !== undefined) {
+    if (r.description) show(r.description);
+    return;
+  }
+  loadPublicDescriptions().then(
+    (texts) => texts[r.id] && show(texts[r.id]),
+    () => failed?.()
+  );
+}
+
 // Single-report popup: filled on first open so photos only load when someone inspects the pin.
 // Defaults to approximate=true (fail-closed) so public map popups never show exact coordinates.
 export function createReportPopup(
@@ -93,8 +122,11 @@ export function createReportPopup(
     focusAfterOpen: false,
     offset: singlePinOffsets,
   });
-  card.once("open", () => card.setDOMContent(photos ? staffCard(r, "w-64", approximate) : publicCard(r, "w-64")));
-  card.on("open", () => ensurePopupInView(map, card));
+  const grown = () => ensurePopupInView(map, card);
+  card.once("open", () =>
+    card.setDOMContent(photos ? photoCard(r, "w-64", approximate, grown) : publicCard(r, "w-64"))
+  );
+  card.on("open", grown);
   card.on("close", () => focusPin(pin));
   return card;
 }
@@ -130,6 +162,8 @@ export function createStackPopup({
     focusAfterOpen: false,
     offset: stackPinOffsets,
   });
+
+  const grown = () => ensurePopupInView(map, popup);
 
   const filteredReports = () =>
     activeStatus ? spot.reports.filter((r) => r.status === activeStatus) : spot.reports;
@@ -350,8 +384,11 @@ export function createStackPopup({
       meta.append(statusEl, when);
       body.append(titleRow, meta);
 
-      if (photos && r.description) {
-        body.append(line("mt-1 line-clamp-1 text-xs leading-snug text-slate-500", r.description));
+      if (photos) {
+        withDescription(r, (text) => {
+          body.append(line("mt-1 line-clamp-1 text-xs leading-snug text-slate-500", text));
+          grown();
+        });
       }
 
       const chevron = uiIcon(ChevronRight, {
@@ -438,7 +475,7 @@ export function createStackPopup({
     controls.append(counter, prev, next, closeBtn);
     nav.append(back, controls);
 
-    const card = photos ? staffCard(report, "w-full", approximate) : publicCard(report, "w-full");
+    const card = photos ? photoCard(report, "w-full", approximate, grown) : publicCard(report, "w-full");
     frag.append(nav, card);
     root.replaceChildren(frag);
   }
@@ -546,7 +583,9 @@ function iconButton(
   return btn;
 }
 
-function staffCard(r: MapReport, widthClass: string, approximate = true) {
+// The card with the photo and the description, for staff and for the public map while
+// PUBLIC_DETAILS is on. grown() runs when a description that came later made the card taller.
+function photoCard(r: MapReport, widthClass: string, approximate: boolean, grown: () => void) {
   const el = document.createElement("div");
   el.className = widthClass;
 
@@ -575,11 +614,20 @@ function staffCard(r: MapReport, widthClass: string, approximate = true) {
 
   media.append(img, shade, statusChip(r.status), caption);
   el.append(media);
-  if (r.description) {
-    el.append(line("px-3.5 py-3 line-clamp-3 text-sm leading-snug text-slate-600", r.description));
-  }
-  const group = groupNote(r, r.description ? "px-3.5 pb-3" : "px-3.5 py-3");
-  if (group) el.append(group);
+
+  const below = document.createElement("div");
+  below.className = "space-y-3 px-3.5 py-3";
+  const group = groupNote(r);
+  if (group) below.append(group);
+  below.hidden = !group;
+  const describe = (text: string) => {
+    below.prepend(line("line-clamp-3 text-sm leading-snug text-slate-600", text));
+    below.hidden = false;
+    grown();
+  };
+  withDescription(r, describe, () => describe("Descrierea nu s-a încărcat."));
+  el.append(below);
+
   if (!approximate) {
     el.append(locationBar(r));
   }
@@ -656,12 +704,11 @@ function reportTotalCount(r: MapReport) {
 }
 
 // How many reports the pin stands for. Staff also get the photos of the ones grouped under it.
-function groupNote(r: MapReport, place: string) {
+function groupNote(r: MapReport) {
   const total = reportTotalCount(r);
   if (total < 2) return null;
 
   const el = document.createElement("div");
-  el.className = place;
   el.append(line("text-xs font-medium text-slate-500", `Raportată de ${howMany(total, "ori")}`));
   if (r.members?.length) {
     const strip = document.createElement("div");

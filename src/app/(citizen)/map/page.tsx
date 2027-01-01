@@ -14,7 +14,7 @@ export const dynamic = "force-dynamic";
 // Open to everyone, no account needed.
 export default async function MapPage() {
   const details = publicDetails();
-  const reports = await cachedPublicReports(details);
+  const reports = await cachedPublicReports();
 
   return (
     <div className="flex min-h-screen flex-col bg-surface">
