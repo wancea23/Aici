@@ -1,6 +1,7 @@
 import * as maplibregl from "maplibre-gl";
 import { ArrowLeft, ChevronLeft, ChevronRight, createElement, ExternalLink, MapPin, X, type IconNode } from "lucide";
 import type { MapReport } from "@/features/map/ReportsMap";
+import { loadDescriptions } from "@/features/map/descriptions";
 import { spotSummary, type Spot } from "@/features/map/spots";
 import { formatCoords, googleMapsUrl } from "@/features/reports/location";
 import {
@@ -78,22 +79,6 @@ function uiIcon(node: IconNode, attrs: Record<string, string | number>) {
   return createElement(node, attrs);
 }
 
-// The pins of the public map come without their descriptions, so search engines never get them with
-// the page. All of them are asked for once, when the first card opens. After a failure the next card
-// asks again.
-let publicDescriptions: Promise<Record<string, string>> | null = null;
-
-function loadPublicDescriptions() {
-  if (!publicDescriptions) {
-    publicDescriptions = fetch("/api/reports/descriptions").then((res) => {
-      if (!res.ok) throw new Error(`descriptions: ${res.status}`);
-      return res.json();
-    });
-    publicDescriptions.catch(() => (publicDescriptions = null));
-  }
-  return publicDescriptions;
-}
-
 // Hands over the report's description: at once if it came with the pin (staff), or when it arrives.
 // Without a description nothing is called.
 function withDescription(r: MapReport, show: (text: string) => void, failed?: () => void) {
@@ -101,7 +86,7 @@ function withDescription(r: MapReport, show: (text: string) => void, failed?: ()
     if (r.description) show(r.description);
     return;
   }
-  loadPublicDescriptions().then(
+  loadDescriptions().then(
     (texts) => texts[r.id] && show(texts[r.id]),
     () => failed?.()
   );
