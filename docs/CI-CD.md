@@ -9,7 +9,7 @@ Every pull request and push to `main` runs automated quality, database, HTTP, an
 | **CI — check** | `.github/workflows/ci.yml` | PR, push to `main` | `npm ci`, ESLint, `tsc --noEmit`, unit tests (`npm test`), `npm audit --omit=dev --audit-level=critical`, and full `next build`. |
 | **CI — integration** | `.github/workflows/ci.yml` | PR, push to `main` | Spins up an ephemeral `postgis/postgis:16-3.4` container, initializes `db/init.sql`, runs `db/migrate.ts` twice (idempotency), runs PostGIS RLS & concurrency tests (`npm run test:db`), boots `next start`, runs live HTTP/API/upload/encryption tests (`npm run test:http`), the two-step sign in flow (`npm run test:2fa`), hybrid report rate-limit tests (`npm run test:rate-limit`), and citizen OAuth + account-conflict tests (`npm run test:oauth`), runs the security regression tests (`npm run test:security`), replays the attacks from the security audit (`npm run test:attacks`), and runs an **OWASP ZAP** passive baseline scan (`.github/zap-rules.tsv`). |
 | **Security** | `.github/workflows/security.yml` | PR, push to `main`, weekly Mon 05:00 UTC, manual | **CodeQL** SAST for JavaScript/TypeScript and **Gitleaks** secret scanning over commit history. |
-| **CD Smoke Check** | `.github/workflows/cd-smoke.yml` | Push to `main` (after 90s Vercel rollout), daily 07:00 UTC, manual | Strictly read-only checks against `https://aici-seven.vercel.app` (`npm run test:live`): public page status, security headers & per-request CSP nonces, the map and ALTCHA worker files, auth redirects, `/api/reports/nearby` DB health, ALTCHA challenge, and cross-origin CSRF 403. |
+| **CD Smoke Check** | `.github/workflows/cd-smoke.yml` | Push to `main` (after 90s Vercel rollout), daily 07:00 UTC, manual | Checks against `https://aici-seven.vercel.app` (`npm run test:live`): public page status, security headers & per-request CSP nonces, the map and ALTCHA worker files, auth redirects, `/api/reports/nearby` DB health, ALTCHA challenge, and cross-origin CSRF 403. |
 
 ## Test suites and OWASP coverage
 
@@ -21,7 +21,7 @@ Every pull request and push to `main` runs automated quality, database, HTTP, an
 - **Citizen OAuth & conflict tests (`npm run test:oauth` — `tests/integration/oauth.integration.ts`):** Runs against the same local production build with a loopback mock OAuth server verifying PKCE `S256` and Facebook `appsecret_proof`. Tests Google/Facebook/GitHub sign-up & returning sign-in across email changes, OAuth-only account handling (password login, 2FA guard, email-confirmed GDPR delete, export), anti-hijacking password + 2FA confirmation on existing email conflicts, explicit `/profile` linking & last-method unlink guard, 2FA preservation on social login, staff isolation, and protocol attacks (login CSRF, state replay, provider mix-up, unverified email, cancellation).
 - **Security regression tests (`npm run test:security` — `tests/integration/security-*.integration.ts`):** Runs against the same local production build, one file at a time because they share the database. Checks that each protection is really there: staff pages and routes with an invented cookie, roles, CSRF on every route that changes data (the routes are found by reading `src/app/api`), session and link expiry, cookie flags, exact security headers, brute force limits, OAuth `state`, other people's reports, and the exact database rights and policies, also after `db:migrate` on a database that drifted. Two tests need the internet, because the server asks Have I Been Pwned.
 - **Attack replays (`npm run test:attacks` — `tests/integration/attacks.integration.ts`):** Runs against the same local production build. Repeats every attack that worked in the audit of 22 December 2026 (see `docs/security/audit-2026-12-22.md`): bursts of passwords and 2FA codes, locking an owner out, ALTCHA replay on another server instance, sign up in someone else's name, two admins removing each other, picture bombs, and rejected photos kept by the image optimizer.
-- **Live CD smoke tests (`npm run test:live` — `tests/integration/live-smoke.ts`):** Secret-free, read-only checks against the deployed Vercel instance.
+- **Live CD smoke tests (`npm run test:live` — `tests/integration/live-smoke.ts`):** Secret-free checks against the deployed Vercel instance. One test signs in with an address nobody has and expects 401, which leaves two failed sign ins in the security log. Everything else only reads.
 
 ## Running locally
 
@@ -29,7 +29,7 @@ Every pull request and push to `main` runs automated quality, database, HTTP, an
 # Fast unit tests (no database needed)
 npm test
 
-# Read-only smoke check against the live Vercel beta
+# Smoke check against the live Vercel beta
 npm run test:live
 
 # PostGIS + RLS tests, on the local database and the .env from the README. They leave a few reports in it
