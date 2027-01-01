@@ -5,7 +5,11 @@ import ForgotPasswordForm from "@/features/citizens/ForgotPasswordForm";
 import { linkClass } from "@/ui/themed-styles";
 import { RESET_MINUTES } from "@/features/citizens/accounts";
 
-export const metadata: Metadata = { title: "Parolă uitată" };
+export const metadata: Metadata = {
+  title: "Parolă uitată",
+  description:
+    "Ai uitat parola contului Aici? Primești pe email un link cu care îți alegi una nouă.",
+};
 
 export default function ForgotPasswordPage() {
   return (

@@ -101,15 +101,23 @@ test("the map and ALTCHA workers are served, without them there are no pins and 
   }
 });
 
-test("search engines may not list or keep what people report, the other pages may be found", async () => {
-  for (const pathname of ["/map", `/api/media/${randomUUID()}`, "/api/reports/nearby?category=groapa&lat=47&lng=28.8"]) {
+test("search engines may not list or keep what people write, the pages may be found", async () => {
+  for (const pathname of ["/api/reports/descriptions", `/api/media/${randomUUID()}`, "/api/reports/nearby?category=groapa&lat=47&lng=28.8"]) {
     const res = await fetch(`${BASE_URL}${pathname}`);
     assert.equal(res.headers.get("x-robots-tag"), "noindex, noarchive", pathname);
   }
-  for (const pathname of ["/", "/privacy"]) {
-    assert.equal((await fetch(`${BASE_URL}${pathname}`)).headers.get("x-robots-tag"), null, pathname);
+  const descriptions = new Set<string>();
+  for (const pathname of ["/", "/map", "/privacy", "/sign-in", "/sign-up", "/forgot-password"]) {
+    const res = await fetch(`${BASE_URL}${pathname}`);
+    assert.equal(res.headers.get("x-robots-tag"), null, pathname);
+    const html = await res.text();
+    const description = html.match(/<meta name="description" content="([^"]+)"/)?.[1];
+    assert.ok(description, `${pathname} says what it is about`);
+    descriptions.add(description);
+    assert.match(html, /<meta property="og:image" content="[^"]+"/, `${pathname} has a picture for shared links`);
   }
-  // On purpose: disallowed there, the map would never be opened and the header never read.
+  assert.equal(descriptions.size, 6, "each page has its own description");
+  // On purpose: disallowed there, an address would never be opened and its header never read.
   assert.equal((await fetch(`${BASE_URL}/robots.txt`)).status, 404, "robots.txt");
 });
 

@@ -10,10 +10,11 @@ const securityHeaders = [
   { key: "Strict-Transport-Security", value: "max-age=63072000; includeSubDomains" },
 ];
 
-// The map and the photos show what people wrote before anyone read it. In a search engine that would
-// stay to be found after the report is rejected, so ask for no listing and no saved copy. This has
-// to be a header, not a robots.txt rule: a page that may not be opened can still be listed by its
-// address, and photos and JSON have no place for a meta tag.
+// The photos and the descriptions are shown before anyone read them. In a search engine they would
+// stay to be found after the report is rejected, so ask for no listing and no saved copy. Both come
+// from /api, also on the map, and the /map page itself holds only pins, so that one may be listed.
+// This has to be a header, not a robots.txt rule: an address that may not be opened can still be
+// listed, and photos and JSON have no place for a meta tag.
 const notInSearch = [{ key: "X-Robots-Tag", value: "noindex, noarchive" }];
 
 // The pages used to have Romanian URLs. Links in emails already sent still point there.
@@ -67,7 +68,6 @@ const nextConfig = {
   async headers() {
     return [
       { source: "/:path*", headers: securityHeaders },
-      { source: "/map", headers: notInSearch },
       { source: "/api/:path*", headers: notInSearch },
     ];
   },

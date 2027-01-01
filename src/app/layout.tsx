@@ -23,7 +23,9 @@ const mono = JetBrains_Mono({
 
 export const metadata: Metadata = {
   title: "Aici",
-  description: "See it. Report it. Fix it.",
+  // For the pages without their own. Search engines and shared links show it under the title.
+  description:
+    "Ai văzut o groapă, gunoi sau un felinar stricat? Fă o poză, alege locul pe hartă și trimite sesizarea. Merge și fără cont.",
   // iOS reads these instead of the manifest (src/app/manifest.ts)
   appleWebApp: { capable: true, title: "Aici", statusBarStyle: "default" },
 };
