@@ -4,12 +4,12 @@ on:
   push:
     branches: [main]
   schedule:
-    # Daily passive check against production at 07:00 UTC.
+    # Daily check against production at 07:00 UTC.
     - cron: "0 7 * * *"
   workflow_dispatch:
     inputs:
       target_url:
-        description: "Deployed base URL to verify (read-only)"
+        description: "Deployed base URL to verify"
         required: false
         default: "https://aici-seven.vercel.app"
 
@@ -18,7 +18,7 @@ permissions:
 
 jobs:
   smoke:
-    name: Live deployment passive smoke check
+    name: Live deployment smoke check
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -36,7 +36,7 @@ jobs:
         if: github.event_name == 'push'
         run: sleep 90
 
-      - name: Run read-only smoke checks against live deployment
+      - name: Run smoke checks against live deployment
         env:
           LIVE_URL: ${{ inputs.target_url || 'https://aici-seven.vercel.app' }}
         run: npm run test:live
