@@ -34,40 +34,61 @@ https://github.com/user-attachments/assets/2431f0ec-a464-440a-950f-7d4c0c04a788
 
 ## Running it
 
-You need Node 20.9 or newer.
+You need Node 22.9 or newer (CI uses 24) and Docker, for the database. Everyone works on a database
+of their own, on their own computer. It starts empty and holds only what you put in it.
 
-1. Install dependencies:
+1. Install the packages, exactly the versions in `package-lock.json`:
 
-   npm install
+   ```
+   npm ci
+   ```
 
-2. Create your `.env` with the database connection. The database is a shared Neon project.
-   The easiest way is the Neon CLI, which writes the connection into `.env` for you:
+2. Start the database, PostgreSQL with PostGIS. It answers only on your computer:
 
-   npm i -g neon
-   neon login
-   neon link --project-id raspy-star-63740105 --branch production
+   ```
+   docker compose -f db/docker-compose.yml up -d
+   ```
 
-   If you prefer, ask a teammate for the connection string and put it in `.env` by hand:
+   If you already have a PostgreSQL with PostGIS, skip this, make an empty database there and put
+   its address in `DATABASE_URL` at step 3.
 
-   DATABASE_URL=postgresql://user:password@host.neon.tech/dbname?sslmode=require
+3. Make your `.env`. The second command prints four lines with fresh random secrets, put them in
+   `.env` instead of the four empty ones with the same names:
 
-3. Add the secrets from `.env.example` to your `.env`. `STAFF_PASSWORD_PEPPER`,
-   `DATA_ENCRYPTION_KEY` and `APP_DB_PASSWORD` must be the same for everyone on the team,
-   because the database is shared, so ask a teammate for them. With a different data key the
-   photos and descriptions can't be read, and with a different `APP_DB_PASSWORD` the app can't
-   connect as `app_data` at all (see Row-level security). The email settings can stay empty
-   while you develop, see Citizen accounts.
+   ```
+   cp .env.example .env
+   node -e "for (const k of ['STAFF_PASSWORD_PEPPER','DATA_ENCRYPTION_KEY','ALTCHA_HMAC_KEY','APP_DB_PASSWORD']) console.log(k + '=' + require('crypto').randomBytes(32).toString('hex'))"
+   ```
 
-4. Run it:
+   Keep them for as long as you keep the database: with another `DATA_ENCRYPTION_KEY` the photos and
+   descriptions in it can't be read. Everything else in the file can stay as it is.
 
+4. Create the tables. The second command also gives `app_data`, the role the app reads reports with,
+   the password from your `.env`. Without it the map and the report form answer with an error:
+
+   ```
+   npm run db:init
+   npm run db:migrate
+   ```
+
+   Right after step 2 the database needs up to a minute to start. If it can't be reached yet, wait and
+   run them again, running them twice does no harm.
+
+5. Run the app:
+
+   ```
    npm run dev
+   ```
 
 Open the address it prints. The report form is the home page and the public map is at
-`/map`. The city hall view is at `/dashboard` and needs a staff account.
+`/map`. The city hall view is at `/dashboard` and needs a staff account, see Staff accounts.
 
-The tables already exist on the shared `production` branch. If you point at your own
-empty database, create them once by running the SQL in `db/init.sql`. When a new version
-changes the database, run `npm run db:migrate` once. Running it again does no harm.
+When a new version changes the database, run `npm run db:migrate` once more.
+
+**Never put the address of the live database in your `.env`.** It holds real people's reports, and
+from then on `npm run dev`, `db:migrate` and `staff:create` on your computer change the live site.
+Only the people who deploy need it, see Deployment. If your `.env` still points at Neon from before,
+make a new one with step 3, and delete `.env.local` if you have one: Next.js reads it before `.env`.
 
 ## Install it as an app
 
@@ -279,10 +300,9 @@ only in application code, most visibly in the media route, which used to work ou
 exactly what this PR now makes the database itself refuse. `withAccess` (`server/db/access.ts`)
 sets who is asking — `app.citizen_id`, `app.is_staff`, `app.public_details` — as session-local
 facts scoped to one transaction, so they never leak onto another request sharing a pooled
-connection. `APP_DB_PASSWORD` is `app_data`'s login password, shared across the team the same
-way as the other secrets; the role and its policies are created by `db/init.sql` and
-`db/migrate.ts`, but only `db/migrate.ts` can set the password, since it alone reads
-`.env`.
+connection. `APP_DB_PASSWORD` is `app_data`'s login password, every database has its own; the
+role and its policies are created by `db/init.sql` and `db/migrate.ts`, but only
+`db/migrate.ts` sets the password.
 
 `report_events` works the same way: staff read and add lines, a citizen reads the lines of their
 own reports, and nobody else sees any. `app_data` can't update or delete a line, and a trigger
@@ -294,17 +314,22 @@ Virus scanning comes in later work.
 ## Deployment
 
 The beta runs on Vercel at https://aici-seven.vercel.app, in the Frankfurt region next to the
-Neon database (see `vercel.json`). It is deployed from a local folder with the Vercel CLI, not
-from GitHub, because `main` doesn't have the logins yet:
+Neon database (see `vercel.json`). Vercel publishes `main` by itself: every merge is live a few
+minutes later, and it doesn't wait for the tests on GitHub. So merge only when they are green.
 
-   npx vercel@59.11.7 deploy --prod
+The settings live in the Vercel project as secrets: `DATABASE_URL`, the four secrets from
+`.env.example`, the SMTP settings, and `APP_URL=https://aici-seven.vercel.app`. Never copy them into
+a local `.env`. `.vercelignore` keeps `data/` and `research/` out of the build. Vercel takes
+requests of at most 4.5 MB, which is why the browser shrinks photos before sending them.
 
-The settings live in the Vercel project as secrets: the same `DATABASE_URL` and keys as in
-`.env`, the SMTP settings, and `APP_URL=https://aici-seven.vercel.app`. `.vercelignore` keeps
-`.env`, `data/` and `research/` out of the upload. Vercel takes requests of at most 4.5 MB,
-which is why the browser shrinks photos before sending them.
+Vercel doesn't touch the database. When a change needs `db:migrate`, somebody who deploys runs it by
+hand on the live database, so the new code has to work before that too. For that, keep the live
+values in a separate file, `.env.live`. Git ignores it and the app never reads it:
 
-This includes `APP_DB_PASSWORD`, since row-level security (see Security notes) means the app
-can't read or write a report at all without it. It must be set on Vercel, and `npm run
-db:migrate` must have been run against the production database at least once, before the
-first deploy after this change — otherwise every page that touches a report breaks.
+```
+npx tsx --conditions=react-server --env-file=.env.live db/migrate.ts
+```
+
+The file needs `DATABASE_URL`, `DATA_ENCRYPTION_KEY`, `STAFF_PASSWORD_PEPPER`, `ALTCHA_HMAC_KEY` and
+`APP_DB_PASSWORD`, the same as on Vercel. Try the migration on your own database first, and delete the
+file when you are done.

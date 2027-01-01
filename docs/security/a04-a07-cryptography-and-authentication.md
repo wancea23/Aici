@@ -49,8 +49,9 @@ account shows the history of everything that person reported, with exact locatio
 - Staff passwords need at least 15 characters. Citizen passwords follow a visible checklist. Every
   new password is checked against Have I Been Pwned with k-anonymity: only the first five hex
   characters of its SHA-1 leave the server.
-- Logins are throttled per IP and per account, with a growing delay after five failures and an
-  ALTCHA proof of work challenge after ten (`src/server/security/rate-limit.ts`). A wrong email and
+- Logins are throttled per IP and per account. Five failures from one IP at one account start a
+  growing delay, ten at one account from anywhere bring an ALTCHA proof of work challenge
+  (`src/server/security/rate-limit.ts`). A wrong email and
   a wrong password get the same answer, and "forgot password" always says the same thing.
 - Sessions live in the database, not in the cookie. Cookies are `HttpOnly`, `Secure`,
   `SameSite=Lax` and use the `__Host-` prefix in production. Staff sessions end after 30 minutes
@@ -63,8 +64,9 @@ after one hour without activity. The code let it run for a week. The limits now 
 at most every 5 minutes), a test checks them against the policy text, and `db/migrate.ts` cuts the
 sessions that were opened under the old rule.
 
-**What is still open.** A second login factor for staff. It was built in September and taken out
-again. It should come back before a real city hall uses the panel.
+**Added later.** A second login factor, for staff and citizens: a code from an authenticator app
+(`src/features/two-factor`). It is optional. It should be required for staff before a real city hall
+uses the panel.
 
 ## Requirements
 
@@ -75,7 +77,7 @@ and sessions are server side, expire on their own (staff 30 minutes idle, citize
 and end everywhere when the password changes.
 Checked by: `tests/security/auth.test.ts`, `tests/citizens/session-policy.test.ts`, the cookie
 flags in the browser's developer tools, and repeated wrong logins hitting the 429 answer.
-Status: done. Staff second factor planned.
+Status: done. The second factor is optional, for staff too.
 
 **SR-02. Personal data is encrypted at rest and in transit.**
 Protects the photo, exact location, description and email. They are encrypted with AES-256-GCM

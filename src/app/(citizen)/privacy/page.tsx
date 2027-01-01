@@ -6,9 +6,10 @@ import SiteHeader from "@/ui/SiteHeader";
 import { linkClass } from "@/ui/themed-styles";
 import { publicDetails } from "@/server/env";
 
-// Text copied from docs/PRIVACY.md word for word, the team annex left out. The one exception is
-// what is said about photos and descriptions: it follows PUBLIC_DETAILS, so the page never
-// promises they are private while the beta shows them on the map.
+// Text copied from docs/PRIVACY.md word for word, the team annex left out, and
+// tests/citizens/privacy-text.test.ts compares the two. What is said about photos and descriptions
+// follows PUBLIC_DETAILS, so the page never promises they are private while the beta shows them on
+// the map. The document has the beta's version.
 // The [DE COMPLETAT] spots stay visible until the team decides them.
 export const metadata: Metadata = { title: "Confidențialitate" };
 
@@ -167,6 +168,14 @@ export default function PrivacyPage() {
                   "Sesiunile active",
                   "Un identificator de sesiune (stocat ca hash), momentul creării, ultima activitate și momentul expirării",
                 ],
+                [
+                  "Verificarea în doi pași, dacă o activați",
+                  "Cheia secretă a aplicației de autentificare, stocată criptat; data activării; codurile de rezervă, păstrate doar ca hash. Se șterg toate când o dezactivați sau vă ștergeți contul",
+                ],
+                [
+                  "Conturi sociale conectate (Google, Facebook, GitHub), dacă alegeți să le folosiți",
+                  "Numele furnizorului, o valoare derivată criptografic (hash cu cheie) a identificatorului de cont și data conectării. Nu stocăm niciodată token-uri de acces OAuth și nu cerem acces la prieteni sau postări",
+                ],
               ]}
             />
             <P>Nu vă cerem numele, numărul de telefon, adresa de domiciliu sau IDNP-ul.</P>
@@ -205,6 +214,11 @@ export default function PrivacyPage() {
                 schimbat un statut, când, de la ce IP).{" "}
                 <B>Acțiunile cetățenilor sunt înregistrate fără adresa IP și fără informații despre browser</B> — o
                 alegere deliberată de minimizare a datelor.
+              </li>
+              <li>
+                <B>Harta</B> este încărcată de browserul dumneavoastră direct de la OpenFreeMap, un serviciu extern.
+                Acesta primește adresa IP și zona de hartă pe care o priviți, inclusiv când alegeți locul unei
+                sesizări. Nu primește sesizarea și nici datele contului dumneavoastră.
               </li>
             </List>
 
@@ -321,6 +335,15 @@ export default function PrivacyPage() {
                 criptografice).
               </li>
               <li>
+                <B>Verificarea în doi pași (opțională)</B>: pe lângă parolă, la conectare se cere un cod de 6 cifre
+                dintr-o aplicație de autentificare de pe telefon, așa că parola singură nu ajunge.
+              </li>
+              <li>
+                <B>Conectare cu Google, Facebook sau GitHub fără conflicte (opțională)</B>: folosește OAuth 2.0 cu PKCE
+                și verificare anti-CSRF; un furnizor nou nu se leagă niciodată automat de un cont existent fără
+                confirmarea proprietarului, iar verificarea în doi pași rămâne obligatorie dacă este activă.
+              </li>
+              <li>
                 <B>Jurnalul de audit este needitabil</B>, garantat la nivelul bazei de date.
               </li>
             </List>
@@ -383,6 +406,11 @@ export default function PrivacyPage() {
                 ["Have I Been Pwned", "Verificarea parolelor compromise", "Serviciu extern, apelat fără a transmite parola"],
               ]}
             />
+            <P>
+              Harta din pagină vine de la <B>OpenFreeMap</B>, un serviciu extern pe care browserul dumneavoastră îl
+              apelează direct. El primește adresa IP și zona de hartă pe care o priviți, nimic din contul sau din
+              sesizările dumneavoastră.
+            </P>
             <P>
               <B>Datele dumneavoastră sunt stocate în Uniunea Europeană.</B> Nu efectuăm transferuri către state care
               nu asigură un nivel adecvat de protecție.
