@@ -13,6 +13,10 @@ import { safeRoute } from "@/server/http/safe-route";
 
 export const runtime = "nodejs";
 
+// Thrown to undo the whole transaction below: returning would save what it did so far, and an
+// admin's reset link would be used up by a change that never happened.
+const REFUSED = new Error("the account changed in the meantime");
+
 const input = z.object({
   current: z.string().min(1).max(1024),
   password: z.string().min(1).max(1024),
@@ -51,12 +55,17 @@ async function handlePost(req: Request) {
   // devices signed out and the log line are saved together or not at all: with separate steps an
   // error in between answered "try again" although the password was already the new one.
   const hash = await hashPassword(password);
-  const giveCookie = await sql.begin(async (tx) => {
-    if (!(await changePassword(tx, user.id, user.password_hash, hash))) return null;
-    await clearLimit(rules.password, limitKey, tx);
-    await audit({ actorId: user.id, action: "auth.password.changed", status: "success", client }, tx);
-    return replaceAllSessions(tx, user.id, client, auth.session.expiresAt);
-  });
+  const giveCookie = await sql
+    .begin(async (tx) => {
+      if (!(await changePassword(tx, user.id, user.password_hash, hash))) throw REFUSED;
+      await clearLimit(rules.password, limitKey, tx);
+      await audit({ actorId: user.id, action: "auth.password.changed", status: "success", client }, tx);
+      return replaceAllSessions(tx, user.id, client, auth.session.expiresAt);
+    })
+    .catch((err) => {
+      if (err !== REFUSED) throw err;
+      return null;
+    });
   if (!giveCookie) {
     await recordFailure(rules.password, limitKey);
     return wrongPassword();
