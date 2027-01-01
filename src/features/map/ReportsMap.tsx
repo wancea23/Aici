@@ -105,10 +105,6 @@ export default function ReportsMap({ reports, selection, onPick, photos = true, 
     const corner = publicTools.current ? "bottom-right" : "top-left";
     m.addControl(new maplibregl.NavigationControl({ showCompass: false }), corner);
     if (publicTools.current) m.addControl(new maplibregl.GeolocateControl({ fitBoundsOptions: { maxZoom: 15 } }), corner);
-    // Escape closes the open card, wherever on the map the keyboard is
-    m.getContainer().addEventListener("keydown", (e) => {
-      if (e.key === "Escape") closeCards(entries.current);
-    });
     map.current = m;
     fresh.current = true;
 
@@ -326,7 +322,16 @@ export default function ReportsMap({ reports, selection, onPick, photos = true, 
   }, [selection]);
 
   if (failed) return <MapUnavailable />;
-  return <div ref={box} className="h-full w-full" />;
+  // Escape closes the open card, wherever on the map the keyboard is
+  return (
+    <div
+      ref={box}
+      className="h-full w-full"
+      onKeyDown={(e) => {
+        if (e.key === "Escape") closeCards(entries.current);
+      }}
+    />
+  );
 }
 
 // Closes every open card except one, so at most one is open at a time.

@@ -168,7 +168,8 @@ export function createStackPopup({
   });
 
   function render() {
-    // the pressed button is usually gone after this, so the keyboard gets a new place in the card
+    // The pressed button is usually gone after this, or loses the focus while the list is put back,
+    // so the keyboard gets a new place in the card.
     const focused = root.contains(document.activeElement) ? (document.activeElement as HTMLElement) : null;
     const action = focused?.dataset.stackAction;
 
@@ -181,7 +182,7 @@ export function createStackPopup({
       renderDetail(list, idx);
     }
 
-    if (focused && !focused.isConnected) {
+    if (focused && document.activeElement !== focused) {
       const next =
         view === "detail"
           ? root.querySelector<HTMLElement>(`[data-stack-action="${action ?? "back"}"]`)
