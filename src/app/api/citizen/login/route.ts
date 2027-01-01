@@ -61,7 +61,7 @@ async function handlePost(req: Request) {
     const [account] = await tx<{ two_factor: boolean }[]>`
       select totp_enabled_at is not null as two_factor from citizen_users
       where id = ${user.id} and password_hash = ${user.password_hash}
-      for update
+      for no key update
     `;
     if (!account) return null;
     if (freshHash) await rehashCitizenPassword(user.id, freshHash, tx);

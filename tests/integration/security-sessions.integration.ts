@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
 import { hash } from "@node-rs/argon2";
 import {
-  BASE_URL, PASSWORD, call, citizenCookie, loadCrypto, loadOwner, loadTokens, newCitizen, newCitizenSession, newStaff, newStaffSession, refusing, staffCookie, testIp, whileSaving,
+  BASE_URL, PASSWORD, call, citizenCookie, loadCrypto, loadOwner, loadTokens, newCitizen, newCitizenSession, newStaff, newStaffSession, refusing, staffCookie, testIp, waitForBlocked, whileSaving,
 } from "./security-helpers";
 
 after(async () => {
@@ -254,6 +254,32 @@ test("a refused staff password change leaves a reset link from an admin alone", 
     call("/api/auth/password", { body: { current: PASSWORD, password: `parola noua ${seed.slice(0, 24)}` }, cookie }));
   assert.equal(res.status, 401, res.text);
   assert.ok(await findToken(link, "password_reset"), "the link still works when the account is turned on again");
+});
+
+// A log line, a report or a session only points at an account. That must not hold up a sign in.
+test("signing in and admin actions don't wait for a row that only points at the account", async () => {
+  const { default: sql } = await loadOwner();
+  const { applyStaffAction } = await loadStaff();
+  const admin = await newStaff("admin", PASSWORD);
+  const other = await newStaff("admin");
+  const citizen = await newUser("citizen");
+  const requests: [string, () => Promise<unknown>][] = [
+    ["staff sign in", () => login("staff", admin.email)],
+    ["citizen sign in", () => login("citizen", citizen.email)],
+    ["another admin is turned off", () => applyStaffAction(other.id, "deactivate")],
+  ];
+  for (const [name, send] of requests) {
+    await sql.begin(async (tx) => {
+      await tx`insert into staff_audit_log (actor_id, action, status) values (${admin.id}, 'test.line', 'success')`;
+      await tx`insert into citizen_password_resets (user_id, token_hash, expires_at) values (${citizen.id}, ${`test-${name}`}, now())`;
+      let answered = false;
+      const sent = send().finally(() => { answered = true; });
+      await waitForBlocked(1, () => answered);
+      assert.ok(answered, `${name} waits`);
+      await sent;
+      await tx`delete from citizen_password_resets where user_id = ${citizen.id}`;
+    });
+  }
 });
 
 test("after signing in the visitor stays on this site", async () => {

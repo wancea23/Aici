@@ -172,7 +172,7 @@ export async function applyStaffAction(userId: string, action: StaffAction, role
     // in the same moment. The lock makes the second one wait and then count again.
     if (action === "deactivate" || (action === "role" && role !== "admin")) {
       const admins = await tx`
-        select id from staff_users where role = 'admin' and is_active order by id for update
+        select id from staff_users where role = 'admin' and is_active order by id for no key update
       `;
       if (admins.length > 0 && admins.every((admin) => admin.id === userId)) return false;
     }

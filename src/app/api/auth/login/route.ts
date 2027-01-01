@@ -64,7 +64,7 @@ async function handlePost(req: Request) {
     const [account] = await tx<{ two_factor: boolean; force_password_reset: boolean }[]>`
       select totp_enabled_at is not null as two_factor, force_password_reset from staff_users
       where id = ${user.id} and password_hash = ${user.password_hash} and is_active
-      for update
+      for no key update
     `;
     if (!account) return null;
     if (freshHash) {
