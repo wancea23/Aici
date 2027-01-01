@@ -3,30 +3,13 @@
 import { useEffect, useRef, useState } from "react";
 import * as maplibregl from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
-import { createElement, Layers } from "lucide";
 import type { Report } from "@/features/reports/queries";
-import {
-  categoryLabels,
-  statusColors,
-  statusLabels,
-  type Category,
-  type Status,
-} from "@/features/reports/validation";
-import { howMany } from "@/ui/format";
 import MapUnavailable from "@/features/map/MapUnavailable";
-import { chisinau, createMap, pinShape } from "@/features/map/setup";
-import { bubbleSize, clusterPoints } from "@/features/map/cluster";
+import { chisinau, createMap } from "@/features/map/setup";
+import { arrangePins, clusterUntilZoom } from "@/features/map/arrange";
+import { bubble, pin, stackPin } from "@/features/map/pins";
+import { groupSpots, isSingleSpot, nextInSpot, spotKey, type Spot } from "@/features/map/spots";
 import {
-  formatBadgeCount,
-  groupSpots,
-  isSingleSpot,
-  nextInSpot,
-  spotKey,
-  spotSummary,
-  type Spot,
-} from "@/features/map/spots";
-import {
-  categoryIcon,
   createReportPopup,
   createStackPopup,
   focusCard,
@@ -63,13 +46,6 @@ type Props = {
   // so filtering pins does not move the view; controls bottom right with a locate me button
   area?: [number, number, number, number];
 };
-
-const svgNS = "http://www.w3.org/2000/svg";
-// Zoomed out, pins closer than this on screen become one bubble with their number (see cluster.ts).
-// The biggest bubble is 60 px wide, so bubbles this far apart never cover each other.
-const clusterPx = 60;
-// From this zoom on every spot shows on its own. Picking a report in the list flies to 15 too.
-const clusterUntilZoom = 15;
 
 export default function ReportsMap({ reports, selection, onPick, photos = true, popups = true, area }: Props) {
   const box = useRef<HTMLDivElement>(null);
@@ -201,36 +177,19 @@ export default function ReportsMap({ reports, selection, onPick, photos = true, 
       for (const b of bubbles) b.remove();
       bubbles = [];
       const { clientWidth: w, clientHeight: h } = m.getContainer();
-      const margin = Math.max(w, h) / 2;
-      const shown = new Set<string>();
-
-      if (m.getZoom() >= clusterUntilZoom) {
-        for (const spot of spots) {
-          const p = m.project([spot.lng, spot.lat]);
-          if (p.x > -margin && p.y > -margin && p.x < w + margin && p.y < h + margin) {
-            shown.add(spot.key);
-          }
-        }
-      } else {
-        const points = reports
-          .map((r) => ({ r, ...m.project([r.lng, r.lat]) }))
-          .filter((p) => p.x > -margin && p.y > -margin && p.x < w + margin && p.y < h + margin);
-        for (const group of clusterPoints(points, clusterPx)) {
-          if (group.length === 1) {
-            shown.add(spotKey(group[0].r.lat, group[0].r.lng));
-          } else {
-            bubbles.push(
-              bubble(
-                group.map((p) => p.r),
-                m,
-                (key) => {
-                  layout.current?.();
-                  openCard(entries.current, key);
-                }
-              ).addTo(m)
-            );
-          }
-        }
+      const { single: shown, groups } = arrangePins(reports, m.getZoom(), w, h, (r) => m.project([r.lng, r.lat]));
+      for (const group of groups) {
+        const { el, button } = bubble(group);
+        button.addEventListener("click", (e) => {
+          e.stopPropagation();
+          openBubble(group, m, (key) => {
+            layout.current?.();
+            openCard(entries.current, key);
+          });
+        });
+        bubbles.push(
+          new maplibregl.Marker({ element: el, anchor: "center" }).setLngLat([group[0].lng, group[0].lat]).addTo(m)
+        );
       }
 
       for (const [key, entry] of spotMap) {
@@ -363,119 +322,15 @@ function flyToSpot(m: maplibregl.Map, center: maplibregl.LngLatLike, duration: n
   m.flyTo({ center, zoom: Math.max(m.getZoom(), clusterUntilZoom), duration });
 }
 
-// One bubble for pins that would cover each other at this zoom, with how many there are. It sits
-// on the group's first pin, since group starts are always clusterPx apart (the middle of each group
-// could put two bubbles on top of each other). A click zooms in until spots come apart; if every
-// report in the bubble shares one point, it flies in and opens that spot's list straight away.
-function bubble(group: MapReport[], m: maplibregl.Map, onArriveSingleSpot: (key: string) => void) {
-  const count = group.length;
-  const label = `${howMany(count, "sesizări")} aici. Apasă ca să mărești harta.`;
-
-  const el = document.createElement("div");
-  el.className = "report-cluster";
-  const button = document.createElement("button");
-  button.type = "button";
-  button.title = label;
-  button.setAttribute("aria-label", label);
-  button.textContent = count > 999 ? "999+" : String(count);
-  const size = `${bubbleSize(count)}px`;
-  button.style.width = size;
-  button.style.height = size;
-  button.addEventListener("click", (e) => {
-    e.stopPropagation();
-    if (isSingleSpot(group)) {
-      const [{ lat, lng }] = group;
-      flyToSpot(m, [lng, lat], 500, () => onArriveSingleSpot(spotKey(lat, lng)));
-      return;
-    }
-    const bounds = new maplibregl.LngLatBounds();
-    for (const r of group) bounds.extend([r.lng, r.lat]);
-    m.fitBounds(bounds, { padding: 64, maxZoom: clusterUntilZoom + 1, duration: 500 });
-  });
-  el.append(button);
-  return new maplibregl.Marker({ element: el, anchor: "center" }).setLngLat([group[0].lng, group[0].lat]);
-}
-
-function pin(r: MapReport) {
-  const el = document.createElement("div");
-  el.className = "report-pin";
-  el.title = `${categoryLabels[r.category as Category] ?? r.category}, ${statusLabels[r.status as Status] ?? r.status}`;
-  el.style.setProperty("--pin", statusColors[r.status as Status] ?? "#64748b");
-
-  const svg = document.createElementNS(svgNS, "svg");
-  svg.setAttribute("viewBox", "0 0 32 40");
-  svg.setAttribute("width", "32");
-  svg.setAttribute("height", "40");
-
-  const shape = document.createElementNS(svgNS, "path");
-  shape.setAttribute("class", "report-pin-shape");
-  shape.setAttribute("d", pinShape);
-
-  svg.append(shape, categoryIcon(r.category, { x: 8, y: 7, width: 16, height: 16, "stroke-width": 2.5 }));
-  el.append(svg);
-  return el;
-}
-
-// Stacked pin for reports sharing the exact same point: a tilted back teardrop anchored at the
-// same tip shows depth (tinted with the secondary status when mixed), and a dark counter badge on
-// the upper-right shoulder shows how many reports sit here.
-function stackPin(spot: Spot<MapReport>) {
-  const summary = spotSummary(spot.reports);
-  const count = spot.reports.length;
-  const breakdown = summary.statusCounts
-    .map(({ status, count: n }) => `${n} ${statusLabels[status as Status] ?? status}`)
-    .join(", ");
-  const label = `${howMany(count, "sesizări")} aici (${breakdown}). Apasă ca să le vezi.`;
-
-  const el = document.createElement("div");
-  el.className = "report-stack";
-
-  const button = document.createElement("button");
-  button.type = "button";
-  button.className = "report-stack-btn";
-  button.title = label;
-  button.setAttribute("aria-label", label);
-  const primaryColor = statusColors[summary.primaryStatus as Status] ?? "#64748b";
-  const backColor = summary.secondaryStatus
-    ? (statusColors[summary.secondaryStatus as Status] ?? primaryColor)
-    : primaryColor;
-  button.style.setProperty("--pin", primaryColor);
-  button.style.setProperty("--pin-back", backColor);
-  if (!summary.secondaryStatus) button.dataset.uniform = "true";
-
-  const svg = document.createElementNS(svgNS, "svg");
-  svg.setAttribute("viewBox", "0 0 44 44");
-  svg.setAttribute("width", "44");
-  svg.setAttribute("height", "44");
-  svg.setAttribute("aria-hidden", "true");
-
-  const backGroup = document.createElementNS(svgNS, "g");
-  backGroup.setAttribute("class", "report-stack-back");
-  const backShape = document.createElementNS(svgNS, "path");
-  backShape.setAttribute("class", "report-stack-back-shape");
-  backShape.setAttribute("d", pinShape);
-  backShape.setAttribute("transform", "translate(6 5)");
-  backGroup.append(backShape);
-
-  const frontGroup = document.createElementNS(svgNS, "g");
-  frontGroup.setAttribute("transform", "translate(6 5)");
-  const frontShape = document.createElementNS(svgNS, "path");
-  frontShape.setAttribute("class", "report-pin-shape");
-  frontShape.setAttribute("d", pinShape);
-
-  const glyph = summary.sharedCategory
-    ? categoryIcon(summary.sharedCategory, { x: 8, y: 7, width: 16, height: 16, "stroke-width": 2.4 })
-    : createElement(Layers, { x: 8, y: 7, width: 16, height: 16, "stroke-width": 2.3 });
-
-  frontGroup.append(frontShape, glyph);
-  svg.append(backGroup, frontGroup);
-
-  const badge = document.createElement("span");
-  badge.className = "report-stack-badge";
-  badge.setAttribute("aria-hidden", "true");
-  badge.textContent = formatBadgeCount(count);
-
-  button.append(svg, badge);
-  el.append(button);
-  return { el, button };
+// What a click on a bubble does: it zooms in until its spots come apart. If every report in it shares
+// one point, it flies in and opens that spot's list straight away.
+function openBubble(group: MapReport[], m: maplibregl.Map, onArriveSingleSpot: (key: string) => void) {
+  if (isSingleSpot(group)) {
+    const [{ lat, lng }] = group;
+    flyToSpot(m, [lng, lat], 500, () => onArriveSingleSpot(spotKey(lat, lng)));
+    return;
+  }
+  const bounds = new maplibregl.LngLatBounds();
+  for (const r of group) bounds.extend([r.lng, r.lat]);
+  m.fitBounds(bounds, { padding: 64, maxZoom: clusterUntilZoom + 1, duration: 500 });
 }

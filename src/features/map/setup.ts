@@ -8,7 +8,6 @@ maplibregl.setWorkerUrl(`/maplibre/${maplibregl.getVersion()}/maplibre-gl-worker
 
 const streetsStyle = "https://tiles.openfreemap.org/styles/bright";
 export const chisinau: [number, number] = [28.8638, 47.0105];
-export const pinShape = "M16 38C12 33 3 24 3 15a13 13 0 1 1 26 0c0 9-9 18-13 23z";
 
 // What every map starts with: nothing but the color the streets are drawn on.
 const emptyStyle: maplibregl.MapOptions["style"] = {

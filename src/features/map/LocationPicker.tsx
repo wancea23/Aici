@@ -5,7 +5,8 @@ import * as maplibregl from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
 import { createElement } from "lucide";
 import MapUnavailable from "@/features/map/MapUnavailable";
-import { chisinau, createMap, pinShape } from "@/features/map/setup";
+import { pinShape } from "@/features/map/pins";
+import { chisinau, createMap } from "@/features/map/setup";
 import { categoryIcons, serviceArea, type Category } from "@/features/reports/validation";
 
 export type Coords = { lat: number; lng: number };

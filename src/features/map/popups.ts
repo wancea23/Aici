@@ -1,10 +1,10 @@
 import * as maplibregl from "maplibre-gl";
 import { ArrowLeft, ChevronLeft, ChevronRight, createElement, ExternalLink, MapPin, X, type IconNode } from "lucide";
 import type { MapReport } from "@/features/map/ReportsMap";
+import { categoryIcon } from "@/features/map/pins";
 import { spotSummary, type Spot } from "@/features/map/spots";
 import { formatCoords, googleMapsUrl } from "@/features/reports/location";
 import {
-  categoryIcons,
   categoryLabels,
   statusColors,
   statusInk,
@@ -69,10 +69,6 @@ type BuiltList = {
   rows: Map<string, HTMLElement>;
   scrollTop: number;
 };
-
-export function categoryIcon(category: string, attrs: Record<string, string | number>) {
-  return createElement(categoryIcons[category as Category] ?? categoryIcons.altul, attrs);
-}
 
 function uiIcon(node: IconNode, attrs: Record<string, string | number>) {
   return createElement(node, attrs);
