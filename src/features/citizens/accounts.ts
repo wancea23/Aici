@@ -155,6 +155,8 @@ export async function redeemPasswordReset(reset: PasswordReset, passwordHash: st
     await tx`delete from citizen_sessions where user_id = ${reset.userId}`;
     await tx`delete from citizen_identities where user_id = ${reset.userId}`;
     await tx`delete from oauth_pending_links where user_id = ${reset.userId}`;
+    // a connection that was started from the profile and waits for Google, Facebook or GitHub
+    await tx`delete from oauth_states where user_id = ${reset.userId}`;
     await tx`delete from login_challenges where account_type = 'citizen' and user_id = ${reset.userId}`;
     return true;
   });

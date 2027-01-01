@@ -481,6 +481,23 @@ test("a social account connected while the password is reset does not outlive th
   assert.deepEqual([answer.status, answer.data.restart], [401, true], answer.text);
 });
 
+test("a connection started with the old password can't be finished after a reset", async () => {
+  const { default: sql } = await loadOwner();
+  const { createPasswordReset, findPasswordReset, redeemPasswordReset } = await import("../../src/features/citizens/accounts");
+  const citizen = await newCitizen(PASSWORD);
+  const { cookie } = await newCitizenSession(citizen.id);
+  googleUser = newUser();
+  const started = await beginLink(cookie);
+
+  // a borrowed browser: the owner resets the password and signs in again in the same one
+  const reset = await findPasswordReset(await createPasswordReset(citizen.id));
+  assert.equal(await redeemPasswordReset(reset!, "hash-after-reset"), true);
+  const again = await newCitizenSession(citizen.id);
+
+  await finish(started.callback, `${started.cookie}; ${again.cookie}`);
+  assert.equal((await sql`select 1 from citizen_identities where user_id = ${citizen.id}`).length, 0);
+});
+
 test("a reset right after the password step leaves no session of that step open", async () => {
   const { default: sql } = await loadOwner();
   const citizen = await newCitizen(PASSWORD);
