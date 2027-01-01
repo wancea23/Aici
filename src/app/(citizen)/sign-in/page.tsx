@@ -11,7 +11,11 @@ import { linkClass } from "@/ui/themed-styles";
 import { currentCitizen } from "@/features/citizens/session";
 import { safeNext } from "@/server/http/redirect";
 
-export const metadata: Metadata = { title: "Conectare" };
+export const metadata: Metadata = {
+  title: "Conectare",
+  description:
+    "Intră în contul tău Aici ca să vezi ce s-a făcut cu problemele pe care le-ai raportat.",
+};
 
 export default async function CitizenLoginPage({
   searchParams,

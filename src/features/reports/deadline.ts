@@ -1,4 +1,4 @@
-import { closedStatuses, type Status } from "@/features/reports/validation";
+import { closedStatuses, type Status } from "@/features/reports/labels";
 import { chisinauDay, howMany } from "@/ui/format";
 
 // Article 60 of the Administrative Code gives an authority 30 days to finish a petition.

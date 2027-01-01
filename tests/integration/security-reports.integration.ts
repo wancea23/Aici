@@ -193,7 +193,7 @@ test("while PUBLIC_DETAILS is off no description and no photo reaches the public
   const lng = (28 + Math.random()).toFixed(3);
   await sql`update reports set geom = ST_SetSRID(ST_MakePoint(${lng}, ${lat}), 4326) where id = ${open}`;
 
-  const list = await listPublicReports(false, 1000);
+  const list = await listPublicReports(1000);
   const pin = list.find((r) => r.id === open);
   assert.deepEqual(Object.keys(pin!).sort(), ["category", "count", "created_at", "id", "lat", "lng", "status"]);
   assert.ok(!list.some((r) => r.id === rejected));
@@ -205,12 +205,39 @@ test("while PUBLIC_DETAILS is off no description and no photo reaches the public
     assert.ok(groups.length > 0);
     assert.ok(groups.every((g) => g.description === ""), "the duplicate check gives no description");
     assert.ok(!(await (await fetch(`${base}/map`)).text()).includes(text), "nor does the map");
+    assert.equal((await fetch(`${base}/api/reports/descriptions`)).status, 404, "nor the map's cards");
     assert.equal((await fetch(`${base}/api/media/${open}`)).status, 404, "nor the photo");
 
     const { cookie } = await newCitizenSession((await newCitizen()).id);
     const profile = await (await fetch(`${base}/profile`, { headers: { Cookie: cookie } })).text();
     assert.ok(profile.includes("le puteți deschide doar tu și primăria"), "the profile says the photos are private");
   });
+});
+
+test("the map's page has no descriptions, and its cards get only those of the reports on the map", async () => {
+  const { default: sql } = await loadOwner();
+  const { listPublicDescriptions } = await import("../../src/features/reports/queries");
+  const text = `groapa adanca ${randomUUID()}`;
+  const open = await newReport(null, "nou", text);
+  const empty = await newReport(null, "nou", "");
+  const rejected = await newReport(null, "respins", text);
+  const grouped = await newReport(null, "nou", text);
+  await sql`update reports set duplicate_of = ${open} where id = ${grouped}`;
+
+  assert.deepEqual(await listPublicDescriptions([open, empty, rejected, grouped]), { [open]: text });
+
+  // The answers are kept for 15 seconds, so wait until this report is in both.
+  let texts: Record<string, string> = {};
+  let page = "";
+  for (let i = 0; i < 35 && !(texts[open] && page.includes(open)); i++) {
+    if (i > 0) await new Promise((resolve) => setTimeout(resolve, 1000));
+    texts = (await call("/api/reports/descriptions")).data as Record<string, string>;
+    page = (await call("/map")).text;
+  }
+  assert.equal(texts[open], text);
+  assert.ok(!(rejected in texts) && !(grouped in texts));
+  assert.ok(page.includes(open), "the pin is in the page");
+  assert.ok(!page.includes(text), "its description is not");
 });
 
 test("the export has whole photo addresses, and the profile says who can open them", async () => {
@@ -232,7 +259,7 @@ test("an old row with an exact point is still rounded on the public map", async 
   const { listPublicReports } = await import("../../src/features/reports/queries");
   const id = await newReport(null);
   await sql`update reports set geom = ST_SetSRID(ST_MakePoint(28.8543219, 47.0123456), 4326) where id = ${id}`;
-  const pin = (await listPublicReports(true, 1000)).find((r) => r.id === id);
+  const pin = (await listPublicReports(1000)).find((r) => r.id === id);
   assert.deepEqual([pin!.lat, pin!.lng], [47.012, 28.854]);
 });
 
@@ -255,12 +282,12 @@ test("past the limit of the public map, open reports go first and then the newes
     const [{ open }] = await sql`
       select count(*)::int as open from reports where status in ('nou', 'in_lucru') and duplicate_of is null
     `;
-    const full = await listPublicReports(false, open);
+    const full = await listPublicReports(open);
     assert.equal(full.length, open);
     assert.equal(full.at(-1)!.id, waiting);
     assert.ok(full.every((r) => r.status !== "rezolvat"));
 
-    const oneMore = await listPublicReports(false, open + 1);
+    const oneMore = await listPublicReports(open + 1);
     assert.deepEqual(oneMore.slice(-2).map((r) => r.id), [waiting, solved]);
   } finally {
     await sql`delete from reports where id in (${waiting}, ${solved})`;

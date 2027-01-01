@@ -30,7 +30,7 @@
   --color-on-tertiary-container: 255 251 255;
   --color-on-tertiary-fixed: 55 14 0;
   --color-on-tertiary-fixed-variant: 119 50 21;
-  --color-outline: 109 122 119;
+  --color-outline: 95 108 105;
   --color-outline-variant: 188 201 198;
   --color-primary: 0 104 95;
   --color-primary-container: 0 131 120;
@@ -170,6 +170,46 @@ body:has([data-inline-theme-toggle]) .global-theme-toggle {
   fill: var(--pin);
   stroke: #fbfdfd;
   stroke-width: 2;
+}
+
+/* The picture shown before the public map (features/map/MapPreview.tsx), placed before any script runs.
+   The same sums as fitView in features/map/view.ts: 40 px of room at the sides, 70 above, 30 below, and
+   no closer than zoom 15 (the world is 512 * 2^15 px wide). Browsers without cqw wait for the script. */
+.map-picture {
+  position: absolute;
+  max-width: none;
+  visibility: hidden;
+  --width: var(--tall-width);
+  --height: var(--tall-height);
+}
+
+@media (min-width: 768px) {
+  .map-picture {
+    --width: var(--wide-width);
+    --height: var(--wide-height);
+  }
+}
+
+@supports (width: 1cqw) {
+  .map-picture {
+    visibility: visible;
+    --world: min((100cqw - 80px) / var(--reach-x), (100cqh - 100px) / var(--reach-y), 16777216px);
+    width: calc(var(--width) * var(--world));
+    height: calc(var(--height) * var(--world));
+    left: calc(50cqw + (var(--middle-x) - var(--width) / 2) * var(--world));
+    top: calc(50cqh + 20px + (var(--middle-y) - var(--height) / 2) * var(--world));
+  }
+}
+
+/* "The map is starting", only when it takes long enough to notice. */
+.map-starting {
+  animation: map-starting 200ms 400ms both;
+}
+
+@keyframes map-starting {
+  from {
+    opacity: 0;
+  }
 }
 
 /* Several pins too close to tell apart at this zoom, see features/map/cluster.ts. Dark with white

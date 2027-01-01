@@ -1,7 +1,7 @@
 import { ChevronRight, Landmark, MailOpen } from "lucide";
 import Icon from "@/ui/Icon";
 import type { CitizenReport } from "@/features/reports/queries";
-import { categoryLabels, statusLabels, type Category, type Status } from "@/features/reports/validation";
+import { categoryLabels, statusLabels, type Category, type Status } from "@/features/reports/labels";
 import { formatDate } from "@/ui/format";
 import { body, faint, ghostButton, inset, muted, panel, shortCode, strong, toneOf } from "@/features/citizens/profile/tones";
 

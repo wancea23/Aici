@@ -18,7 +18,7 @@ import {
   statuses,
   type Category,
   type Status,
-} from "@/features/reports/validation";
+} from "@/features/reports/labels";
 import { dropUnsavedOfOthers } from "@/features/reports/unsaved-answer";
 import { formatDate, howMany, timeAgo } from "@/ui/format";
 import {

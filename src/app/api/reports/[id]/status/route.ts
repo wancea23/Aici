@@ -1,7 +1,8 @@
 import { after } from "next/server";
 import { randomUUID } from "node:crypto";
 import { withAccess } from "@/server/db/access";
-import { categoryLabels, isUuid, statusInput, statusLabels, type Category, type Status } from "@/features/reports/validation";
+import { categoryLabels, statusLabels, type Category, type Status } from "@/features/reports/labels";
+import { isUuid, statusInput } from "@/features/reports/validation";
 import { encryptText } from "@/server/security/crypto";
 import { formatDay } from "@/ui/format";
 import { appUrl, canSendMail, sendMail, statusMail } from "@/server/mail";

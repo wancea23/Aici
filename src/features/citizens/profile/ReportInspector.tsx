@@ -7,7 +7,7 @@ import Icon from "@/ui/Icon";
 import type { Selection } from "@/features/map/ReportsMap";
 import type { CitizenReport } from "@/features/reports/queries";
 import { ANSWER_DAYS, answerDeadline, deadlineText } from "@/features/reports/deadline";
-import { categoryLabels, statusLabels, type Category, type Status } from "@/features/reports/validation";
+import { categoryLabels, statusLabels, type Category, type Status } from "@/features/reports/labels";
 import { formatDate, formatDay } from "@/ui/format";
 import { body, divider, eyebrow, faint, ghostButton, muted, panel, shortCode, strong, tealButton, toneOf } from "@/features/citizens/profile/tones";
 

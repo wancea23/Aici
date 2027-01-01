@@ -7,7 +7,7 @@ import Icon from "@/ui/Icon";
 import type { Selection } from "@/features/map/ReportsMap";
 import type { CitizenReport } from "@/features/reports/queries";
 import { POINTS } from "@/features/citizens/civic-score";
-import { categoryLabels, statuses, statusLabels, type Status } from "@/features/reports/validation";
+import { categoryLabels, statuses, statusLabels, type Status } from "@/features/reports/labels";
 import ReportCard from "@/features/citizens/profile/ReportCard";
 import ReportInspector from "@/features/citizens/profile/ReportInspector";
 import MessageList, { cityMessages } from "@/features/citizens/profile/MessageList";

@@ -5,7 +5,7 @@ import { staffEmails } from "@/features/staff/accounts";
 import { PAGE_SIZE, type BoardTotals, type BoardView } from "@/features/reports/board";
 import { ANSWER_DAYS } from "@/features/reports/deadline";
 import { parseStoredLocation } from "@/features/reports/location";
-import { closedStatuses, type Status } from "@/features/reports/validation";
+import { closedStatuses, type Status } from "@/features/reports/labels";
 import { shortCache } from "@/server/short-cache";
 
 export type ReportEvent = {
@@ -43,7 +43,6 @@ export type Report = {
 };
 
 export type PublicReport = Pick<Report, "id" | "category" | "status" | "lat" | "lng" | "created_at"> & {
-  description?: string;
   // how many reports the pin stands for, itself included
   count: number;
 };
@@ -52,18 +51,19 @@ export type PublicReport = Pick<Report, "id" | "category" | "status" | "lat" | "
 export const PUBLIC_LIMIT = 500;
 
 // What the public map shows: the point rounded to about 100 m even for old rows, no
-// rejected reports, and one pin per group. The description only comes along while
-// PUBLIC_DETAILS is on. No identity is set, so row-level security's public policy is what
-// actually keeps rejected reports out, same as the explicit statuses below. It runs as
-// app_public, so the reporter and the exact location can't be read here even by mistake.
+// rejected reports, and one pin per group. No descriptions: this goes into the page, which search
+// engines may list, so they come separately (listPublicDescriptions). No identity is set, so
+// row-level security's public policy is what actually keeps rejected reports out, same as the
+// explicit statuses below. It runs as app_public, so the reporter and the exact location can't be
+// read here even by mistake.
 //
 // Past the limit, open reports go first: solved ones pile up for years and would push them off
 // the map. Each list is read newest first on its own, so the index on created_at does the work.
 // One "order by" over both would sort the whole table on every read.
-export async function listPublicReports(details: boolean, limit = PUBLIC_LIMIT): Promise<PublicReport[]> {
+export async function listPublicReports(limit = PUBLIC_LIMIT): Promise<PublicReport[]> {
   const rows = await withAccess({ publicOnly: true }, (sql) => {
     const newest = (statuses: postgres.Fragment) => sql`
-      select r.id, r.category, r.status, r.description,
+      select r.id, r.category, r.status,
              round(ST_Y(r.geom)::numeric, 3)::float8 as lat,
              round(ST_X(r.geom)::numeric, 3)::float8 as lng,
              r.created_at
@@ -87,13 +87,30 @@ export async function listPublicReports(details: boolean, limit = PUBLIC_LIMIT):
     lng: r.lng,
     created_at: new Date(r.created_at).toISOString(),
     count: r.count,
-    ...(details ? { description: readDescription(r.id, r.description) } : {}),
   }));
 }
 
 // The public map's list is the same for every visitor, so it is read from the database at most
 // once every 15 seconds per server. A new report shows up on the map within those 15 seconds.
-export const cachedPublicReports = shortCache(15_000, (details: boolean) => listPublicReports(details));
+export const cachedPublicReports = shortCache<void, PublicReport[]>(15_000, () => listPublicReports());
+
+// The descriptions of the reports on the public map, by report id. Empty ones are left out.
+export async function listPublicDescriptions(ids: string[]): Promise<Record<string, string>> {
+  const rows = await withAccess(
+    { publicOnly: true },
+    (sql) => sql`
+      select id, description from reports
+      where id = any(${ids}) and status in ('nou', 'in_lucru', 'rezolvat') and duplicate_of is null
+    `
+  );
+  const texts = rows.map((r) => [r.id, readDescription(r.id, r.description)] as const);
+  return Object.fromEntries(texts.filter(([, text]) => text));
+}
+
+// Asked for when a visitor opens the first card on the map, the same answer for everyone.
+export const cachedPublicDescriptions = shortCache<void, Record<string, string>>(15_000, async () =>
+  listPublicDescriptions((await cachedPublicReports()).map((r) => r.id))
+);
 
 // lat/lng are the point rounded to about 100 m, same as the public map, for the profile's map.
 export type CitizenReport = Pick<Report, "id" | "category" | "description" | "status" | "lat" | "lng" | "created_at" | "events">;

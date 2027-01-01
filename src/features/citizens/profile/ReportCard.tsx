@@ -1,7 +1,7 @@
 import { ChevronRight, Landmark } from "lucide";
 import Icon from "@/ui/Icon";
 import type { CitizenReport } from "@/features/reports/queries";
-import { categoryIcons, categoryLabels, statusLabels, type Category, type Status } from "@/features/reports/validation";
+import { categoryIcons, categoryLabels, statusLabels, type Category, type Status } from "@/features/reports/labels";
 import { timeAgo } from "@/ui/format";
 import { body, faint, muted, strong, toneOf } from "@/features/citizens/profile/tones";
 

@@ -9,7 +9,7 @@ import AltchaWidget from "@/ui/AltchaWidget";
 import Icon from "@/ui/Icon";
 import { errorText, noConnection } from "@/ui/api";
 import { inputClass, linkClass, primaryButton, secondaryButton } from "@/ui/themed-styles";
-import { categories, categoryLabels, statusLabels, type Category, type Status } from "@/features/reports/validation";
+import { categories, categoryLabels, statusLabels, type Category, type Status } from "@/features/reports/labels";
 import { clearDraft, readDraft, saveDraft } from "@/features/reports/draft";
 import { attemptFor, sendReport, type Attempt } from "@/features/reports/submit";
 import { shrinkPhoto } from "@/features/photos/shrink-photo";
