@@ -1,5 +1,5 @@
 import "server-only";
-import sql from "@/server/db/owner";
+import sql, { type Db } from "@/server/db/owner";
 import { decryptText, encryptText } from "@/server/security/crypto";
 import { groupedKey, matchTotp, newTotpSecret, totpUri } from "@/server/security/totp";
 import { hashRecoveryCode, looksLikeRecoveryCode, newRecoveryCodes } from "@/server/security/recovery-codes";
@@ -52,7 +52,7 @@ export async function confirmSetup(
   kind: AccountKind,
   userId: string,
   code: string,
-  db = sql
+  db: Db = sql
 ): Promise<string[] | null> {
   const [row] = await db<{ totp_secret: string }[]>`
     select totp_secret from ${sql(TABLE[kind])}
@@ -81,7 +81,7 @@ export async function checkSecondFactor(
   kind: AccountKind,
   userId: string,
   input: string,
-  db = sql
+  db: Db = sql
 ): Promise<"app" | "recovery" | null> {
   const code = input.replace(/\s/g, "");
 
@@ -112,7 +112,7 @@ export async function checkSecondFactor(
   return used ? "recovery" : null;
 }
 
-export async function disableTwoFactor(kind: AccountKind, userId: string, db = sql) {
+export async function disableTwoFactor(kind: AccountKind, userId: string, db: Db = sql) {
   await db`
     update ${sql(TABLE[kind])}
     set totp_secret = null, totp_enabled_at = null, totp_last_step = null,

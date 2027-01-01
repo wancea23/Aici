@@ -1,7 +1,7 @@
 import "server-only";
 import { cache } from "react";
 import { cookies } from "next/headers";
-import sql from "@/server/db/owner";
+import sql, { type Db } from "@/server/db/owner";
 import { SESSION_COOKIE } from "@/server/security/cookie";
 import { newToken, sha256 } from "@/server/security/tokens";
 import type { ClientInfo } from "@/server/http/request";
@@ -29,7 +29,7 @@ const tokenShape = /^[A-Za-z0-9_-]{43}$/;
 
 // Saves the session and returns what gives the browser its cookie. Inside a transaction (db)
 // that has to wait for the commit, or the browser could hold a cookie of a session nobody saved.
-async function insertSession(db: typeof sql, userId: string, client: ClientInfo, keepExpiresAt?: Date) {
+async function insertSession(db: Db, userId: string, client: ClientInfo, keepExpiresAt?: Date) {
   const { token, hash } = newToken();
   const [row] = await db<{ expires_at: Date }[]>`
     with t as (
@@ -68,7 +68,7 @@ export async function clearSessionCookie() {
 }
 
 // After a correct password. Old expired rows of the same user are cleared on the way.
-export async function openSession(userId: string, client: ClientInfo, db = sql) {
+export async function openSession(userId: string, client: ClientInfo, db: Db = sql) {
   await db`
     delete from staff_sessions
     where user_id = ${userId} and (expires_at <= now() or idle_expires_at <= now())
@@ -78,7 +78,7 @@ export async function openSession(userId: string, client: ClientInfo, db = sql) 
 
 // Every device is signed out, and so is a sign in that only waits for its 2FA code: that one was
 // started with the password or the rights from before. Part of the transaction that changes them.
-export async function endAllStaffSessions(tx: typeof sql, userId: string) {
+export async function endAllStaffSessions(tx: Db, userId: string) {
   await tx`delete from staff_sessions where user_id = ${userId}`;
   await tx`delete from login_challenges where account_type = 'staff' and user_id = ${userId}`;
 }
@@ -87,7 +87,7 @@ export async function endAllStaffSessions(tx: typeof sql, userId: string) {
 // token, without stretching the 12 hour limit. Part of the transaction that saves the password.
 // Null when this device was signed out in the meantime, for example because the owner turned
 // two-step sign in on: it must not come back with a new session.
-export async function replaceAllSessions(tx: typeof sql, userId: string, client: ClientInfo, current: Session) {
+export async function replaceAllSessions(tx: Db, userId: string, client: ClientInfo, current: Session) {
   const [own] = await tx`delete from staff_sessions where id = ${current.id} returning id`;
   if (!own) return null;
   await endAllStaffSessions(tx, userId);
@@ -96,7 +96,7 @@ export async function replaceAllSessions(tx: typeof sql, userId: string, client:
 
 // After two-step sign in is turned on: devices that got in with only the password are signed
 // out, this one stays.
-export async function endOtherStaffSessions(userId: string, db = sql) {
+export async function endOtherStaffSessions(userId: string, db: Db = sql) {
   const token = (await cookies()).get(SESSION_COOKIE)?.value ?? "";
   await db`delete from staff_sessions where user_id = ${userId} and token_hash <> ${sha256(token)}`;
 }

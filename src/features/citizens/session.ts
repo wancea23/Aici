@@ -1,7 +1,7 @@
 import "server-only";
 import { cache } from "react";
 import { cookies } from "next/headers";
-import sql from "@/server/db/owner";
+import sql, { type Db } from "@/server/db/owner";
 import { CITIZEN_COOKIE } from "@/server/security/cookie";
 import { newToken, sha256 } from "@/server/security/tokens";
 import { decryptText } from "@/server/security/crypto";
@@ -23,7 +23,7 @@ async function setCookie(value: string, maxAge: number) {
 
 // Saves the session and returns what gives the browser its cookie. Inside a transaction (db)
 // that has to wait for the commit, or the browser could hold a cookie of a session nobody saved.
-export async function openCitizenSession(userId: string, db = sql) {
+export async function openCitizenSession(userId: string, db: Db = sql) {
   const { token, hash } = newToken();
   await db`
     delete from citizen_sessions
@@ -53,7 +53,7 @@ export async function endCitizenSession() {
 
 // After two-step sign in is turned on: devices that got in with only the password are signed
 // out, this one stays.
-export async function endOtherCitizenSessions(userId: string, db = sql) {
+export async function endOtherCitizenSessions(userId: string, db: Db = sql) {
   const token = (await cookies()).get(CITIZEN_COOKIE)?.value ?? "";
   await db`delete from citizen_sessions where user_id = ${userId} and token_hash <> ${sha256(token)}`;
 }

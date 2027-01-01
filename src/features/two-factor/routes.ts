@@ -2,7 +2,7 @@ import "server-only";
 import { after } from "next/server";
 import { z } from "zod";
 import encodeQR from "qr";
-import sql from "@/server/db/owner";
+import sql, { type Db } from "@/server/db/owner";
 import { findCitizenById } from "@/features/citizens/accounts";
 import { currentCitizen, endOtherCitizenSessions, openCitizenSession } from "@/features/citizens/session";
 import { findStaffById } from "@/features/staff/accounts";
@@ -57,7 +57,7 @@ function log(
   status: "success" | "failure",
   userId: string,
   details?: Record<string, unknown>,
-  tx?: typeof sql
+  tx?: Db
 ) {
   if (kind === "citizen") {
     return audit({ action: `citizen.${action}`, status, targetType: "citizen_user", targetId: userId, details }, tx);

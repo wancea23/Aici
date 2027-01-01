@@ -1,6 +1,6 @@
 import "server-only";
 import type postgres from "postgres";
-import sql from "@/server/db/owner";
+import sql, { type Db } from "@/server/db/owner";
 import { describeError } from "@/server/http/incident";
 import type { ClientInfo } from "@/server/http/request";
 
@@ -16,7 +16,7 @@ type AuditEntry = {
 
 // A failed log write is reported but never blocks the action itself. Given a transaction as db,
 // the line is part of that change instead: the error goes on and undoes all of it.
-export async function audit(entry: AuditEntry, db = sql) {
+export async function audit(entry: AuditEntry, db: Db = sql) {
   try {
     await db`
       insert into staff_audit_log (actor_id, action, target_type, target_id, status, ip, user_agent, details)

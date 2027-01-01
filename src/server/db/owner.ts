@@ -12,3 +12,6 @@ if (process.env.NODE_ENV !== "production") {
 }
 
 export default sql;
+
+// The pool, or a transaction opened on it: for functions that are called with either.
+export type Db = typeof sql | postgres.TransactionSql;

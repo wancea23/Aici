@@ -1,5 +1,5 @@
 import "server-only";
-import sql from "@/server/db/owner";
+import sql, { type Db } from "@/server/db/owner";
 import { appUrl } from "@/server/mail";
 import { newToken, sha256 } from "@/server/security/tokens";
 import { endAllStaffSessions, type Role } from "@/features/staff/session";
@@ -35,7 +35,7 @@ export async function findStaffByEmail(email: string): Promise<StaffAccount | nu
   return row ?? null;
 }
 
-export async function findStaffById(id: string, db = sql): Promise<StaffAccount | null> {
+export async function findStaffById(id: string, db: Db = sql): Promise<StaffAccount | null> {
   const [row] = await db<StaffAccount[]>`
     select id, email, password_hash, role, is_active, force_password_reset,
            totp_enabled_at is not null as two_factor
@@ -147,7 +147,7 @@ export async function redeemReset(tokenId: string, userId: string, passwordHash:
 // be in the wrong hands, which can be the very reason for the change, so it stops working too.
 // False when the account no longer has the password that was checked, or was turned off: a reset
 // saved in the meantime must not be overwritten by somebody who only knows the old password.
-export async function changePassword(tx: typeof sql, userId: string, checkedHash: string, passwordHash: string) {
+export async function changePassword(tx: Db, userId: string, checkedHash: string, passwordHash: string) {
   await tx`
     update staff_credential_tokens set consumed_at = now()
     where user_id = ${userId} and token_type = 'password_reset' and consumed_at is null
