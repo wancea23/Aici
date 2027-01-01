@@ -11,6 +11,7 @@ import { errorText, noConnection } from "@/ui/api";
 import { inputClass, linkClass, primaryButton, secondaryButton } from "@/ui/themed-styles";
 import { categories, categoryLabels, statusLabels, type Category, type Status } from "@/features/reports/validation";
 import { clearDraft, readDraft, saveDraft } from "@/features/reports/draft";
+import { attemptFor, sendReport, type Attempt } from "@/features/reports/submit";
 import { shrinkPhoto } from "@/features/photos/shrink-photo";
 import { howMany } from "@/ui/format";
 import type { Coords } from "@/features/map/LocationPicker";
@@ -32,10 +33,11 @@ type NearbyReport = {
 
 const PERMISSION_DENIED = 1;
 
-// A phone network can hang without ever failing, so both requests have a limit. The check for
-// similar reports is optional, the report just goes without it.
+// A phone network can hang without ever failing, so the check for similar reports has a limit. It is
+// optional, the report just goes without it.
 const CHECK_MS = 5_000;
-const SEND_MS = 60_000;
+// after this long the form says that it is still sending
+const SLOW_MS = 20_000;
 
 // One position request, rejected with the browser's error. maximumAge is how old, in milliseconds,
 // a place the browser remembers may be.
@@ -84,9 +86,11 @@ export default function ReportForm({ account }: { account: string | null }) {
   const [category, setCategory] = useState<Category>("groapa");
   const [description, setDescription] = useState("");
   const [busy, setBusy] = useState(false);
+  const [slow, setSlow] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  // the session ran out, the person chooses between signing in again and sending without it
-  const [expired, setExpired] = useState(false);
+  // The session ran out, the person chooses between signing in again and sending without it.
+  // "unsure": an earlier try got no answer, so the report may be in the account already.
+  const [expired, setExpired] = useState<"unsent" | "unsure" | null>(null);
   const [doneId, setDoneId] = useState<string | null>(null);
   const [duplicates, setDuplicates] = useState<NearbyReport[] | null>(null);
   const [followedId, setFollowedId] = useState<string | null>(null);
@@ -100,12 +104,10 @@ export default function ReportForm({ account }: { account: string | null }) {
   const pin = pickedByHand ? coords : null;
   const finished = doneId !== null || followedId !== null;
 
-  // A secret made for this report and sent with it. If the answer gets lost, the second try carries
-  // the same one and the server knows it already saved the report. Any change makes it a new report.
-  const reportKey = useRef<string | null>(null);
-  useEffect(() => {
-    reportKey.current = null;
-  }, [photo, category, description, pin]);
+  const lastAttempt = useRef<Attempt | null>(null);
+  function currentAttempt() {
+    return (lastAttempt.current = attemptFor([photo, category, description, pin], lastAttempt.current));
+  }
 
   useEffect(() => {
     const draft = readDraft(account);
@@ -213,14 +215,15 @@ export default function ReportForm({ account }: { account: string | null }) {
     void locate();
   }
 
-  async function createReport(at: Coords, withoutAccount = false) {
+  async function createReport(at: Coords, report: Attempt, withoutAccount = false) {
     if (challenge && !altcha) {
       setError("Bifează verificarea de mai sus.");
       return;
     }
     setBusy(true);
     setError(null);
-    setExpired(false);
+    setExpired(null);
+    const slowTimer = setTimeout(() => setSlow(true), SLOW_MS);
     try {
       const body = new FormData();
       body.set("photo", await (shrunk.current ?? shrinkPhoto(photo!)), "photo.jpg");
@@ -229,39 +232,34 @@ export default function ReportForm({ account }: { account: string | null }) {
       body.set("lat", String(at.lat));
       body.set("lng", String(at.lng));
       if (altcha) body.set("altcha", altcha);
-      // randomUUID is missing on plain http, like a phone that opens the dev server by its address
-      reportKey.current ??= crypto.randomUUID?.() ?? null;
-      if (reportKey.current) body.set("key", reportKey.current);
 
-      const res = await fetch(`/api/reports${withoutAccount ? "?anonymous=1" : ""}`, {
-        method: "POST",
-        body,
-        signal: AbortSignal.timeout(SEND_MS),
-      }).catch(() => {
-        throw new Error(`${noConnection} Poza și textul au rămas aici.`);
-      });
-      const data = await res.json().catch(() => ({}));
+      const { ok, status, data } = await sendReport(report, body, withoutAccount);
       if (data.expired) {
-        setExpired(true);
+        setExpired(report.lost ? "unsure" : "unsent");
         router.refresh(); // the header still shows the account
         return;
       }
-      if (!res.ok || !data.id) {
+      if (!ok || typeof data.id !== "string") {
+        if (status === 0) throw new Error(`${noConnection} Poza și textul au rămas aici.`);
         if (data.challenge) setChallenge(true);
         if (challenge || data.challenge) {
           setAltcha(null);
           setWidgetKey((k) => k + 1);
         }
-        throw new Error(errorText(res.status, data));
+        throw new Error(errorText(status, data));
       }
       setDuplicates(null);
       setChallenge(false);
       setAltcha(null);
       setWidgetKey((k) => k + 1);
+      // Here too, not only in the effect above: the person may have left for the map while it was sent.
+      clearDraft();
       setDoneId(data.id);
     } catch (err) {
       setError(err instanceof Error ? err.message : "A apărut o eroare.");
     } finally {
+      clearTimeout(slowTimer);
+      setSlow(false);
       setBusy(false);
     }
   }
@@ -269,9 +267,12 @@ export default function ReportForm({ account }: { account: string | null }) {
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     setError(null);
-    setExpired(false);
+    setExpired(null);
     if (!photo) return setError("Adaugă o poză.");
     if (challenge && !altcha) return setError("Bifează verificarea de mai sus.");
+    // Taken now, together with the text of this moment. The steps below can take a while, and what is
+    // changed meanwhile belongs to the next try.
+    const report = currentAttempt();
 
     // Still no position: this tap asks again, and the report goes as soon as it comes.
     setBusy(true);
@@ -294,7 +295,7 @@ export default function ReportForm({ account }: { account: string | null }) {
 
     // This same report was sent once already, with an answer that got lost or refused. The check was
     // done then, and now it could only find the person's own report.
-    if (reportKey.current) return createReport(at);
+    if (report.sent) return createReport(at, report);
 
     try {
       const params = new URLSearchParams({
@@ -312,7 +313,7 @@ export default function ReportForm({ account }: { account: string | null }) {
     } catch {
       // If the check itself fails, don't block the user from reporting — fall through and create it.
     }
-    await createReport(at);
+    await createReport(at, report);
   }
 
   function followExisting(id: string) {
@@ -323,7 +324,7 @@ export default function ReportForm({ account }: { account: string | null }) {
   function backToForm() {
     setDuplicates(null);
     setError(null);
-    setExpired(false);
+    setExpired(null);
   }
 
   function reset() {
@@ -338,7 +339,7 @@ export default function ReportForm({ account }: { account: string | null }) {
     setCategory("groapa");
     setDescription("");
     setError(null);
-    setExpired(false);
+    setExpired(null);
     setDoneId(null);
     setDuplicates(null);
     setFollowedId(null);
@@ -363,11 +364,22 @@ export default function ReportForm({ account }: { account: string | null }) {
   const expiredBox = expired ? (
     <div role="alert" className="space-y-3 rounded-xl bg-amber-500/10 p-4">
       <p className="font-label-lg text-label-lg text-amber-700 dark:text-amber-400">
-        Sesiunea a expirat. Sesizarea nu a fost trimisă încă.
+        {expired === "unsure"
+          ? "Sesiunea a expirat. Nu știm dacă sesizarea a ajuns la noi."
+          : "Sesiunea a expirat. Sesizarea nu a fost trimisă încă."}
       </p>
       <p className="font-body-sm text-body-sm text-on-surface-variant">
-        Ca să o găsești în contul tău, conectează-te în fila nouă, apoi întoarce-te aici și trimite din nou. Poza și
-        textul rămân aici.
+        {expired === "unsure" ? (
+          <>
+            Conectează-te în fila nouă, apoi întoarce-te aici și trimite din nou. Dacă a ajuns deja, rămâne una
+            singură. Trimisă fără cont, ar putea apărea de două ori.
+          </>
+        ) : (
+          <>
+            Ca să o găsești în contul tău, conectează-te în fila nouă, apoi întoarce-te aici și trimite din nou. Poza și
+            textul rămân aici.
+          </>
+        )}
       </p>
       <div className="flex flex-col gap-2 sm:flex-row sm:gap-3">
         <a href="/sign-in?next=/profile" target="_blank" className={`text-center text-sm sm:flex-1 ${secondaryButton}`}>
@@ -375,7 +387,7 @@ export default function ReportForm({ account }: { account: string | null }) {
         </a>
         <button
           type="button"
-          onClick={() => coords && createReport(coords, true)}
+          onClick={() => coords && createReport(coords, currentAttempt(), true)}
           disabled={busy}
           className={`text-sm sm:flex-1 ${secondaryButton}`}
         >
@@ -384,6 +396,13 @@ export default function ReportForm({ account }: { account: string | null }) {
       </div>
     </div>
   ) : null;
+
+  // Always on the page, because a screen reader only reads what changes inside a status it knows.
+  const slowNote = (
+    <p role="status" className="text-center font-body-sm text-body-sm text-on-surface-variant">
+      {slow && "Încă se trimite. Pe o rețea slabă poate dura până la 3 minute. Lasă pagina deschisă."}
+    </p>
+  );
 
   if (followedId) {
     return (
@@ -465,13 +484,14 @@ export default function ReportForm({ account }: { account: string | null }) {
           <button
             type="button"
             onClick={() => followExisting(duplicates[0].id)}
+            disabled={busy}
             className={`flex-1 text-sm ${primaryButton}`}
           >
             E aceeași problemă
           </button>
           <button
             type="button"
-            onClick={() => coords && createReport(coords)}
+            onClick={() => coords && createReport(coords, currentAttempt())}
             disabled={busy}
             className={`flex-1 text-sm ${secondaryButton}`}
           >
@@ -481,6 +501,7 @@ export default function ReportForm({ account }: { account: string | null }) {
         <button type="button" onClick={backToForm} disabled={busy} className={`text-sm disabled:opacity-50 ${linkClass}`}>
           Înapoi la formular
         </button>
+        {slowNote}
       </div>
     );
   }
@@ -615,6 +636,7 @@ export default function ReportForm({ account }: { account: string | null }) {
         {!busy && <Icon node={Send} className="h-4 w-4" />}
         {busy ? (locating ? "Se caută locația..." : "Se trimite...") : "Trimite sesizarea"}
       </button>
+      {slowNote}
     </form>
   );
 }

@@ -57,9 +57,31 @@ test("a draft written in an account is only shown in that account", () => {
   assert.deepEqual(kept("ana"), draft, "written before signing in, it stays");
 });
 
+test("a draft stays with the account it was written in, also when it is saved again without it", () => {
+  // Ana's session runs out while her text is on the screen, or Ion signs in meanwhile
+  for (const later of [null, "ion"]) {
+    saveDraft(draft, "ana");
+    saveDraft({ ...draft, description: "încă un rând" }, later);
+    assert.equal(kept("ana").description, "încă un rând", "she gets it back after signing in again");
+    assert.equal(readDraft(later), null, "nobody else does");
+    assert.equal(store.size, 0);
+  }
+
+  saveDraft(draft, null);
+  saveDraft(draft, "ana");
+  assert.equal(readDraft(null), null, "written before signing in, it belongs to the account from then on");
+
+  saveDraft(draft, "ana");
+  clearDraft();
+  saveDraft(draft, "ion");
+  assert.deepEqual(kept("ion"), draft, "a new text has a new owner");
+});
+
 test("a broken or blocked storage never breaks the form", () => {
   store.set("aici-report-draft", "{not json");
   assert.equal(readDraft(null), null);
+  saveDraft(draft, null);
+  assert.deepEqual(kept(null), draft, "the next text is kept again");
   mock.method(sessionStorage, "setItem", () => {
     throw new Error("QuotaExceededError");
   });

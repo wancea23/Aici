@@ -22,17 +22,22 @@ export function errorText(status: number, data: ApiData): string {
   return "A apărut o eroare. Încearcă din nou.";
 }
 
-export async function sendJson(url: string, body?: unknown, method = "POST"): Promise<ApiResult> {
+// giveUpMs is for the whole answer, so a request that carries a photo needs more than the others.
+export async function send(url: string, init: RequestInit, giveUpMs: number): Promise<ApiResult> {
   try {
-    const res = await fetch(url, {
-      method,
-      headers: { "Content-Type": "application/json" },
-      body: body === undefined ? undefined : JSON.stringify(body),
-      signal: AbortSignal.timeout(GIVE_UP_MS),
-    });
+    const res = await fetch(url, { ...init, signal: AbortSignal.timeout(giveUpMs) });
     const data = (await res.json().catch(() => ({}))) as ApiData;
     return { ok: res.ok, status: res.status, data };
   } catch {
     return { ok: false, status: 0, data: { error: noConnection } };
   }
+}
+
+export function sendJson(url: string, body?: unknown, method = "POST"): Promise<ApiResult> {
+  const init = {
+    method,
+    headers: { "Content-Type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  };
+  return send(url, init, GIVE_UP_MS);
 }

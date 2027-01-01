@@ -18,7 +18,10 @@ const KEEP_MS = 30 * 60 * 1000;
 // account is the id of the signed-in citizen, null without an account.
 export function saveDraft(draft: Draft, account: string | null) {
   try {
-    sessionStorage.setItem(KEY, JSON.stringify({ ...draft, account, savedAt: Date.now() }));
+    // The first account stays. The session can run out, or somebody else can sign in, while the text
+    // is still on the screen, and that doesn't make it theirs.
+    const owner = JSON.parse(sessionStorage.getItem(KEY) ?? "null")?.account ?? account;
+    sessionStorage.setItem(KEY, JSON.stringify({ ...draft, account: owner, savedAt: Date.now() }));
   } catch {
     // blocked storage: the form works the same, a reload just empties it
   }
@@ -36,6 +39,7 @@ export function readDraft(account: string | null): Draft | null {
     }
     return saved;
   } catch {
+    clearDraft(); // not readable, and saveDraft reads it too
     return null;
   }
 }

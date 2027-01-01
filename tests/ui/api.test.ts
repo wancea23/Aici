@@ -1,10 +1,11 @@
 import { mock, test } from "node:test";
 import assert from "node:assert/strict";
-import { createServer, type AddressInfo } from "node:net";
-import { errorText, sendJson } from "../../src/ui/api";
+import { createServer, type AddressInfo, type Socket } from "node:net";
+import { errorText, send, sendJson } from "../../src/ui/api";
 
 test("a server that never answers ends in a message, not in endless waiting", async () => {
-  const server = createServer(() => {}).listen(0, "127.0.0.1");
+  const sockets: Socket[] = [];
+  const server = createServer((socket) => sockets.push(socket)).listen(0, "127.0.0.1");
   await new Promise((resolve) => server.once("listening", resolve));
   const { port } = server.address() as AddressInfo;
 
@@ -16,9 +17,13 @@ test("a server that never answers ends in a message, not in endless waiting", as
     const res = await Promise.race([waiting, tooLong]);
     assert.deepEqual(res, { ok: false, status: 0, data: { error: "Nu am putut contacta serverul. Verifică conexiunea." } });
     assert.deepEqual(asked.mock.calls[0].arguments, [20_000]);
+    // a request with a photo says itself how long it may take
+    await send(`http://127.0.0.1:${port}/`, {}, 180_000);
+    assert.deepEqual(asked.mock.calls[1].arguments, [180_000]);
   } finally {
     asked.mock.restore();
     server.close();
+    for (const socket of sockets) socket.destroy(); // or a failed test would wait for them forever
   }
 });
 

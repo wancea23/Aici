@@ -329,6 +329,12 @@ test("the id or the key of someone else's report gives nothing away and changes 
   assert.notEqual((await sendReport({ key: anonymousKey, cookie: stranger.cookie })).data.id, anonymous);
 });
 
+test("the report form gets the account of its page, so a draft is kept for that person only", async () => {
+  const citizen = await newCitizen();
+  const { cookie } = await newCitizenSession(citizen.id);
+  assert.ok((await call("/", { cookie })).text.includes(citizen.id));
+});
+
 test("a description of 1000 characters with line breaks is accepted, one more is refused with a reason", async () => {
   const { default: sql } = await loadOwner();
   const { decryptText } = await loadCrypto();
