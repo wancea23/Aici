@@ -54,6 +54,10 @@ test("a page opened before a colleague's change can't undo it", async () => {
   assert.equal(refused.data.status, "rezolvat", "the answer says what the status is now");
   assert.match(String(refused.data.error), /„Rezolvat”/);
   assert.deepEqual(await history(), ["rezolvat"]);
+  // one who picked a status is told to pick it again, the form goes back to the real one
+  const picked = await change(late.cookie, { status: "in_lucru", from: "nou", note: "Echipa vine" });
+  assert.equal(picked.status, 409);
+  assert.match(String(picked.data.error), /Alege din nou statusul/);
   assert.equal((await change(late.cookie, { status: "rezolvat", from: "rezolvat", note: "Verificam" })).status, 200);
 
   // A page from before the form sent `from`: it can't undo anything either, but a message still goes.
@@ -62,6 +66,32 @@ test("a page opened before a colleague's change can't undo it", async () => {
   assert.match(String(old.data.error), /reîncarcă pagina/);
   assert.equal((await change(late.cookie, { status: "rezolvat", note: "Verificam" })).status, 200);
   assert.deepEqual(await history(), ["rezolvat", "rezolvat", "rezolvat"]);
+});
+
+test("of two changes at the same moment only one is saved", async () => {
+  const { default: sql } = await loadOwner();
+  const operators = [await newStaffSession((await newStaff()).id), await newStaffSession((await newStaff()).id)];
+  const id = await newReport(null);
+  let both: Promise<Awaited<ReturnType<typeof call>>[]>;
+  // The report is held until both requests wait for it, so neither can finish before the other starts.
+  await sql.begin(async (tx) => {
+    await tx`select 1 from reports where id = ${id} for update`;
+    both = Promise.all(
+      (["in_lucru", "rezolvat"] as const).map((status, i) =>
+        call(`/api/reports/${id}/status`, { method: "PATCH", body: { status, from: "nou" }, cookie: operators[i].cookie })
+      )
+    );
+    for (let waiting = 0, tries = 0; waiting < 2; tries++) {
+      assert.ok(tries < 100, "both requests should be waiting for the report by now");
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      [{ waiting }] = await sql<{ waiting: number }[]>`
+        select count(*)::int as waiting from pg_stat_activity
+        where datname = current_database() and cardinality(pg_blocking_pids(pid)) > 0
+      `;
+    }
+  });
+  assert.deepEqual((await both!).map((res) => res.status).sort(), [200, 409]);
+  assert.equal((await sql`select 1 from report_events where report_id = ${id}`).length, 1);
 });
 
 test("a save sent again because its answer got lost is written once", async () => {

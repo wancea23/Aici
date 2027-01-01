@@ -19,7 +19,7 @@ import {
   type Category,
   type Status,
 } from "@/features/reports/validation";
-import { dropDraftsOfOthers } from "@/features/reports/drafts";
+import { dropUnsavedOfOthers } from "@/features/reports/unsaved-answer";
 import { formatDate, howMany, timeAgo } from "@/ui/format";
 import {
   boardHref,
@@ -48,9 +48,13 @@ export default function ReportsBoard({ reports, totals, view, staffId }: Props) 
   // how the last save ended, shown over the page because the card can leave the list
   const [notice, setNotice] = useState<{ text: string; failed?: boolean } | null>(null);
 
+  // What the server last said about a report's status. It is newer than the list, until the list is read again.
+  const [latest, setLatest] = useState<Record<string, { status: string; list: Report[] }>>({});
+  const shown = reports.map((r) => (latest[r.id]?.list === reports ? { ...r, status: latest[r.id].status } : r));
+
   const pickFromMap = useCallback((id: string) => setSelection({ id, from: "map" }), []);
 
-  useEffect(() => dropDraftsOfOthers(staffId), [staffId]);
+  useEffect(() => dropUnsavedOfOthers(staffId), [staffId]);
 
   // The card that was open closes and everything under it moves up, so the picked one goes to the top
   // of the list. On narrow screens the list is under the map, and a tap on a pin should not leave the map.
@@ -68,8 +72,9 @@ export default function ReportsBoard({ reports, totals, view, staffId }: Props) 
     return () => clearTimeout(timer);
   }, [notice]);
 
-  function onSave(report: Report, step: SaveStep) {
+  function onSave(report: Report, step: SaveStep, status?: string) {
     const code = reportCode(report.id);
+    if (status) setLatest((l) => ({ ...l, [report.id]: { status, list: reports } }));
     if (step === "sending") setNotice(null);
     if (step === "saved") setNotice({ text: `Salvat: sesizarea ${code}.` });
     if (step === "lost") {
@@ -120,7 +125,7 @@ export default function ReportsBoard({ reports, totals, view, staffId }: Props) 
         ) : (
           // the key starts every page from the top of the list
           <ul key={boardHref(view)} className="space-y-3 lg:col-span-2 lg:overflow-y-auto lg:p-1">
-            {reports.map((r) => (
+            {shown.map((r) => (
               // the margin is for the sticky top bar, taller on phones where it holds the menu
               <li key={r.id} id={`r-${r.id}`} className="scroll-mt-32 lg:scroll-mt-1">
                 <button

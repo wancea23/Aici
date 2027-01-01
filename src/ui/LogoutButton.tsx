@@ -23,11 +23,16 @@ export default function LogoutButton({
 
   async function logout() {
     setBusy(true);
-    await sendJson(endpoint);
+    const res = await sendJson(endpoint);
     router.push(to);
     router.refresh();
-    // what was typed in this tab and not saved must not wait here for the next person
-    sessionStorage.clear();
+    if (!res.ok) return; // maybe still signed in, so the unsaved text stays
+    try {
+      // what was typed in this tab and not saved must not wait here for the next person
+      sessionStorage.clear();
+    } catch {
+      // blocked storage: nothing was kept there
+    }
   }
 
   return (

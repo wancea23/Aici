@@ -11,7 +11,7 @@ import { inputClass, labelClass, primaryButton } from "@/ui/themed-styles";
 import { statusLabels, statuses } from "@/features/reports/validation";
 import { reportCode } from "@/features/reports/board";
 import { answerDeadline, deadlineText } from "@/features/reports/deadline";
-import { emptyDraft, keepDraft, readDraft, type Draft } from "@/features/reports/drafts";
+import { dropSaved, emptyAnswer, keepUnsaved, readUnsaved, type UnsavedAnswer } from "@/features/reports/unsaved-answer";
 import { formatDate, formatDay, howMany } from "@/ui/format";
 
 // inputClass has a fixed height, a textarea needs its own
@@ -26,7 +26,8 @@ type FormProps = {
   report: Report;
   // whose unsaved text this is
   staffId: string;
-  onSave: (report: Report, step: SaveStep) => void;
+  // status: what the server's reply says the report has now
+  onSave: (report: Report, step: SaveStep, status?: string) => void;
 };
 
 // Opens under the picked card in the panel: the whole text, photo, deadline, exact location, history
@@ -212,24 +213,22 @@ const SAVE_TIMEOUT_MS = 20_000;
 function StatusForm({ report, staffId, onSave }: FormProps) {
   const form = useRef<HTMLFormElement>(null);
   // the details only open after a click, so this never runs on the server
-  const [draft, setDraft] = useState(() => readDraft(staffId, report.id));
-  // The status in the server's last answer. It is newer than the page until the page is read again,
-  // and then report is a new object.
-  const [answer, setAnswer] = useState<{ report: Report; status: string } | null>(null);
+  const [typed, setTyped] = useState(() => readUnsaved(staffId, report.id));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<{ text: string; signIn?: string } | null>(null);
 
-  const current = answer?.report === report ? answer.status : report.status;
+  // Already in the history: its answer got lost, or the card was closed and opened again while it was saved.
+  const draft = report.events.some((e) => e.id === typed.saveId) ? emptyAnswer : typed;
   // A status picked before a colleague changed the report doesn't count any more, the text does.
-  const status = draft.picked?.seen === current ? draft.picked.status : current;
+  const status = draft.picked?.seen === report.status ? draft.picked.status : report.status;
   const length = draft.note.trim().length;
   const tooLong = length > MAX_NOTE;
-  const nothingNew = status === current && length === 0;
+  const nothingNew = status === report.status && length === 0;
   const needsReason = status === "respins" && length === 0;
 
-  function change(next: Draft) {
-    setDraft(next);
-    keepDraft(staffId, report.id, next);
+  function change(next: UnsavedAnswer) {
+    setTyped(next);
+    keepUnsaved(staffId, report.id, next);
   }
 
   async function onSubmit(e: React.FormEvent<HTMLFormElement>) {
@@ -244,16 +243,16 @@ function StatusForm({ report, staffId, onSave }: FormProps) {
     const res = await fetch(`/api/reports/${report.id}/status`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ status, note: sent.note, from: current, saveId: sent.saveId }),
+      body: JSON.stringify({ status, note: sent.note, from: report.status, saveId: sent.saveId }),
       signal: AbortSignal.timeout(SAVE_TIMEOUT_MS),
     }).catch(() => null);
     const data = await res?.json().catch(() => null);
     setBusy(false);
 
     if (res?.ok) {
-      setAnswer({ report, status });
-      change(emptyDraft);
-      onSave(report, "saved");
+      setTyped(emptyAnswer);
+      dropSaved(staffId, report.id, sent.saveId);
+      onSave(report, "saved", status);
       return;
     }
     // another card was opened meanwhile, so nobody would see the error here
@@ -265,10 +264,7 @@ function StatusForm({ report, staffId, onSave }: FormProps) {
       });
       return;
     }
-    if (res?.status === 409 && data?.status) {
-      setAnswer({ report, status: data.status });
-      onSave(report, "conflict");
-    }
+    if (res?.status === 409) onSave(report, "conflict", data?.status);
     setError({
       text: data?.error ?? "Nu am primit răspuns de la server. Încearcă din nou, mesajul nu se trimite de două ori.",
     });
@@ -284,7 +280,7 @@ function StatusForm({ report, staffId, onSave }: FormProps) {
           id={`status-${report.id}`}
           value={status}
           disabled={busy}
-          onChange={(e) => change({ note: draft.note, picked: { status: e.target.value, seen: current } })}
+          onChange={(e) => change({ note: draft.note, picked: { status: e.target.value, seen: report.status } })}
           className={inputClass}
         >
           {statuses.map((s) => (

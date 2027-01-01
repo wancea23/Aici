@@ -94,10 +94,15 @@ async function handlePatch(
     return fail(404, "sesizare inexistentă");
   }
   if (result.conflict) {
+    // The form goes back to the real status, so one picked by the operator has to be picked again.
+    const next = !from
+      ? "Copiază mesajul și reîncarcă pagina."
+      : status !== from
+        ? "Alege din nou statusul, apoi salvează."
+        : "Verifică mesajul și salvează din nou.";
     return fail(
       409,
-      `Statusul a fost schimbat între timp în „${statusLabels[result.from]}”. Nu s-a salvat nimic. ` +
-        (from ? "Verifică și salvează din nou." : "Copiază mesajul și reîncarcă pagina."),
+      `Statusul a fost schimbat între timp în „${statusLabels[result.from]}”. Nu s-a salvat nimic. ${next}`,
       { status: result.from }
     );
   }
