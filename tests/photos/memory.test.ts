@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import sharp from "sharp";
-import { cleanPhoto, decodedBytes } from "../../src/features/photos/image";
+import { cleanPhoto, decodedBytes, InvalidPhoto } from "../../src/features/photos/image";
 import { createQueue, QueueFull } from "../../src/features/photos/queue";
 import { MAX_UPLOAD_BYTES } from "../../src/features/photos/upload-limits";
 
@@ -23,7 +23,10 @@ test("a small file that needs a gigabyte to open is refused, a 48 megapixel phon
     .png({ progressive: true })
     .toBuffer();
   assert.ok(heavy.length < MAX_UPLOAD_BYTES, "the file itself is allowed");
-  await assert.rejects(() => cleanPhoto(heavy), /too much memory/);
+  await assert.rejects(
+    () => cleanPhoto(heavy),
+    (err: Error) => err instanceof InvalidPhoto && /too much memory/.test(String(err.cause))
+  );
 
   const phone = await sharp({ create: { width: 8_000, height: 6_000, channels: 3, background: "#667788" } })
     .jpeg()

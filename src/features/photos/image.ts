@@ -7,6 +7,10 @@ import { createQueue } from "@/features/photos/queue";
 
 const allowed = new Set(["jpeg", "png", "webp"]);
 
+// Thrown when the file can't be used as a photo. Every other error is the server's problem, like a
+// blur model that doesn't load, and must not be blamed on the photo.
+export class InvalidPhoto extends Error {}
+
 const jpegMagic = [0xff, 0xd8, 0xff];
 const pngMagic = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 
@@ -54,7 +58,9 @@ export function cleanPhoto(input: Buffer): Promise<Buffer> {
   return inLine(() => clean(input));
 }
 
-async function clean(input: Buffer): Promise<Buffer> {
+// Decode, orient, and cap to 1600px ONCE into a raw RGB buffer shared by both detectors and
+// the final composite pass — avoiding dozens of intermediate JPEG/PNG encode-decode round trips.
+async function open(input: Buffer): Promise<RawImage> {
   const image = sharp(input, { failOn: "error", limitInputPixels: MAX_PIXELS });
   const meta = await image.metadata();
 
@@ -65,8 +71,6 @@ async function clean(input: Buffer): Promise<Buffer> {
     throw new Error("the picture needs too much memory");
   }
 
-  // Decode, orient, and cap to 1600px ONCE into a raw RGB buffer shared by both detectors and
-  // the final composite pass — avoiding dozens of intermediate JPEG/PNG encode-decode round trips.
   const { data, info } = await image
     .rotate()
     .resize(1600, 1600, { fit: "inside", withoutEnlargement: true })
@@ -74,15 +78,24 @@ async function clean(input: Buffer): Promise<Buffer> {
     .raw()
     .toBuffer({ resolveWithObject: true });
 
-  const raw: RawImage = { data, width: info.width, height: info.height };
+  return { data, width: info.width, height: info.height };
+}
+
+async function clean(input: Buffer): Promise<Buffer> {
+  const raw = await open(input).catch((err) => {
+    throw new InvalidPhoto("the file can't be opened as a photo", { cause: err });
+  });
 
   // Face and plate detection both read the same raw pixels without mutating them, so they run
   // concurrently on ONNX Runtime's native thread pool.
-  const [faceBoxes, plateBoxes] = await Promise.all([detectFacesRaw(raw), detectPlatesRaw(raw)]);
+  // If one fails, the other is still waited for, so the next photo doesn't start beside it.
+  const [faces, plates] = await Promise.allSettled([detectFacesRaw(raw), detectPlatesRaw(raw)]);
+  if (faces.status === "rejected") throw faces.reason;
+  if (plates.status === "rejected") throw plates.reason;
 
   const [faceOverlays, plateOverlays] = await Promise.all([
-    buildFaceOverlays(raw, faceBoxes),
-    buildPlateOverlays(raw, plateBoxes),
+    buildFaceOverlays(raw, faces.value),
+    buildPlateOverlays(raw, plates.value),
   ]);
   const overlays = [...faceOverlays, ...plateOverlays];
 
