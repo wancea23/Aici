@@ -553,6 +553,32 @@ test("a disconnect that fails on the way changes nothing, and works the second t
   assert.equal((await call("/api/citizen/export", { cookie: stranger.cookie })).status, 401);
 });
 
+test("an error while connecting from the profile is shown on the profile", async () => {
+  const { default: sql } = await loadOwner();
+  const citizen = await newCitizen(PASSWORD);
+  const { cookie } = await newCitizenSession(citizen.id);
+  googleUser = newUser();
+  // what the browser does after the return: it goes where it is sent, with the same cookies
+  const shown = async (flow: { callback: string; cookie: string }, error: string, text: string) => {
+    const back = await finish(flow.callback, `${flow.cookie}; ${cookie}`);
+    const page = await call(back.location.replace(BASE_URL, ""), { cookie });
+    assert.equal(page.location, `/profile?oauth_error=${error}&provider=google#setari`, back.location);
+    assert.ok((await call(page.location.split("#")[0], { cookie })).text.includes(text));
+  };
+
+  const late = await beginLink(cookie);
+  await sql`update oauth_states set expires_at = now() - interval '1 second' where user_id = ${citizen.id}`;
+  await shown(late, "state_invalid", "Sesiunea de conectare a expirat");
+
+  const broken = await beginLink(cookie);
+  await refusing("insert on citizen_identities", `new.user_id = '${citizen.id}'`, () =>
+    shown(broken, "provider_error", "Nu am putut finaliza conectarea cu Google"));
+
+  // without an error, or signed out, the sign in page does what it did before
+  assert.equal((await call("/sign-in?next=%2Fmap", { cookie })).location, "/map");
+  assert.equal((await call("/sign-in?oauth_error=state_invalid&provider=google")).status, 200);
+});
+
 test("the address of the social account is not stored, and an older one is in the export", async () => {
   const { default: sql } = await loadOwner();
   const { encryptText } = await loadCrypto();

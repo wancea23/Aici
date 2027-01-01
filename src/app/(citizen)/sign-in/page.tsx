@@ -20,14 +20,18 @@ export default async function CitizenLoginPage({
 }) {
   const params = await searchParams;
   const next = safeNext(params.next, "/");
+  const provider = params.provider && isOAuthProvider(params.provider) ? params.provider : undefined;
+  const oauthError = oauthErrorMessage(params.oauth_error, provider);
 
-  if (await currentCitizen()) redirect(next);
+  if (await currentCitizen()) {
+    // Most likely from connecting a login, which starts on the profile, so the message is shown there.
+    if (oauthError) redirect(`/profile?oauth_error=${encodeURIComponent(params.oauth_error!)}&provider=${provider ?? ""}#setari`);
+    redirect(next);
+  }
 
   const hasChallenge = params.step === "code" ? Boolean(await currentLoginChallenge("citizen")) : false;
   const initialStep = hasChallenge ? "code" : "password";
   const providers = configuredProviders();
-  const provider = params.provider && isOAuthProvider(params.provider) ? params.provider : undefined;
-  const oauthError = oauthErrorMessage(params.oauth_error, provider);
 
   return (
     <AuthCard
