@@ -219,6 +219,23 @@ for (const kind of ["staff", "citizen"] as const) {
     assert.equal((await account(user.id)).codes, 0);
   });
 
+  test(`${kind}: a code sent while the step is being ended isn't used up, and the tries stay counted`, async () => {
+    const { default: sql } = await loadOwner();
+    const user = await withBackupCode();
+    const { cookie } = await passwordStep(kind, user.email);
+    assert.equal((await sendCode(kind, cookie, "wrong")).status, 401);
+    // what a reset, an admin or a second request that was faster does
+    const endStep = () => sql.begin(async (tx) => {
+      await tx`update ${sql(TABLES[kind])} set updated_at = now() where id = ${user.id}`;
+      await tx`delete from login_challenges where user_id = ${user.id}`;
+    });
+    const [, res] = await whileSaving(TABLES[kind], user.id, endStep, () => sendCode(kind, cookie, user.backup));
+    assert.deepEqual([res.status, res.data.restart, opensSession(res.headers)], [401, true, false], res.text);
+    assert.equal((await account(user.id)).codes, 1, "nobody was signed in, so the backup code still works");
+    const [limit] = await sql`select attempts from staff_rate_limits where rate_key = ${`2fa-login:${kind}:${user.id}`}`;
+    assert.equal(limit?.attempts, 2);
+  });
+
   test(`${kind}: turning it on is all or nothing, so the backup codes are always shown`, async () => {
     const { decryptText } = await loadCrypto();
     const { hotp, timeStep } = await loadTotp();

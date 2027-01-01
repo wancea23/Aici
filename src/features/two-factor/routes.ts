@@ -213,6 +213,9 @@ export async function disableRoute(req: Request, kind: AccountKind) {
   return json({ done: true });
 }
 
+// Thrown to undo the transaction below: returning would save what it did so far.
+const STEP_IS_OVER = new Error("the step between password and code is over");
+
 // The second step of signing in, after the login route answered { twoFactor: true }.
 export async function loginCodeRoute(req: Request, kind: AccountKind) {
   if (!sameOrigin(req)) return fail(403, "Cerere respinsă.");
@@ -228,22 +231,29 @@ export async function loginCodeRoute(req: Request, kind: AccountKind) {
   const limit = await reserve(rules.twoFactorLogin, limitKey);
   if (limit.blocked) return tooMany(limit.retryAfter);
 
-  const result = await sql.begin(async (tx) => {
-    const used = await checkSecondFactor(kind, challenge.userId, parsed.data.code, tx);
-    if (!used) return "wrong code";
-    await clearLimit(rules.twoFactorLogin, limitKey, tx);
-    if (!(await finishLoginChallenge(kind, challenge.id, tx))) return "restart";
+  // A step that ended while the code was on its way signs nobody in, so the code isn't used up
+  // and the tries stay counted.
+  const result = await sql
+    .begin(async (tx) => {
+      const used = await checkSecondFactor(kind, challenge.userId, parsed.data.code, tx);
+      if (!used) return "wrong code";
+      await clearLimit(rules.twoFactorLogin, limitKey, tx);
+      if (!(await finishLoginChallenge(kind, challenge.id, tx))) throw STEP_IS_OVER;
 
-    // The account could have been turned off by an admin during these 5 minutes.
-    const staff = kind === "staff" ? await findStaffById(challenge.userId, tx) : null;
-    if (kind === "staff" && !staff?.is_active) return "restart";
+      // The account could have been turned off by an admin during these 5 minutes.
+      const staff = kind === "staff" ? await findStaffById(challenge.userId, tx) : null;
+      if (kind === "staff" && !staff?.is_active) throw STEP_IS_OVER;
 
-    await log(kind, req, "login", "success", challenge.userId, { second_factor: used }, tx);
-    const giveCookie = await (kind === "citizen"
-      ? openCitizenSession(challenge.userId, tx)
-      : openSession(challenge.userId, clientInfo(req), tx));
-    return { giveCookie, mustChangePassword: staff?.force_password_reset ?? false };
-  });
+      await log(kind, req, "login", "success", challenge.userId, { second_factor: used }, tx);
+      const giveCookie = await (kind === "citizen"
+        ? openCitizenSession(challenge.userId, tx)
+        : openSession(challenge.userId, clientInfo(req), tx));
+      return { giveCookie, mustChangePassword: staff?.force_password_reset ?? false };
+    })
+    .catch((err) => {
+      if (err !== STEP_IS_OVER) throw err;
+      return "restart" as const;
+    });
   if (result === "wrong code") {
     await log(kind, req, "login", "failure", challenge.userId, { reason: "wrong_code" });
     return fail(401, "Cod greșit sau deja folosit. Așteaptă codul următor din aplicație.");
