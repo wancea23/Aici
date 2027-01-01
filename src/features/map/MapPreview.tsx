@@ -1,11 +1,11 @@
 "use client";
 
-import { useEffect, useRef } from "react";
+import { useEffect, useMemo, useRef, type CSSProperties } from "react";
 import type { MapReport } from "@/features/map/ReportsMap";
 import { arrangePins } from "@/features/map/arrange";
 import { bubble, pin, stackPin } from "@/features/map/pins";
 import { groupSpots } from "@/features/map/spots";
-import { placePicture, toScreen, type Picture, type Size, type View } from "@/features/map/view";
+import { fitInCss, placePicture, toScreen, type Picture, type Place, type Size, type View } from "@/features/map/view";
 import tall from "@/features/map/pictures/chisinau-tall.webp";
 import wide from "@/features/map/pictures/chisinau-wide.webp";
 
@@ -20,7 +20,9 @@ export const pictures: Record<"tall" | "wide", Picture> = {
 
 type Props = {
   reports: MapReport[];
-  // null until the page is measured in the browser: the picture already downloads, but stays hidden
+  // what the map opens on, for the picture before any script runs
+  places: Place[];
+  // null until the page is measured in the browser, then the pins come too
   shown: { view: View; size: Size; place: ReturnType<typeof placePicture> } | null;
   // what is going on with the map, if anything
   note: string;
@@ -31,8 +33,9 @@ type Props = {
 
 // What the public map looks like until someone touches it: a picture with the real pins on it. The
 // map library keeps a slow phone busy for seconds, and many people only look.
-export default function MapPreview({ reports, shown, note, passThrough, onTap }: Props) {
+export default function MapPreview({ reports, places, shown, note, passThrough, onTap }: Props) {
   const pins = useRef<HTMLDivElement>(null);
+  const start = useMemo(() => fitInCss(places, pictures.tall, pictures.wide) as CSSProperties, [places]);
 
   useEffect(() => {
     if (!shown) return;
@@ -71,7 +74,7 @@ export default function MapPreview({ reports, shown, note, passThrough, onTap }:
     // above the map and its pins, below its buttons (z-index 2)
     <div
       data-map-preview
-      className={`absolute inset-0 z-[1] overflow-hidden bg-[#f8f4f0] ${passThrough ? "pointer-events-none" : ""}`}
+      className={`absolute inset-0 z-[1] overflow-hidden bg-[#f8f4f0] [container-type:size] ${passThrough ? "pointer-events-none" : ""}`}
       onClick={(e) => tap(e.target)}
       onKeyDown={(e) => {
         // the pins that are real buttons turn these into a click by themselves
@@ -87,8 +90,9 @@ export default function MapPreview({ reports, shown, note, passThrough, onTap }:
           alt=""
           fetchPriority="high"
           draggable={false}
-          className={`absolute max-w-none ${shown ? "" : "invisible"}`}
-          style={shown?.place ?? undefined}
+          className="map-picture"
+          // measured: the exact numbers, or nothing if the picture does not fit this screen
+          style={shown ? (shown.place ? { ...shown.place, visibility: "visible" } : { display: "none" }) : start}
         />
       </picture>
       <div ref={pins} />
