@@ -5,13 +5,16 @@
 // this one is about 40% smaller than at 2048 px and reaches the server sooner.
 const MAX_SIDE = 1600;
 
+export const unreadablePhoto = "Nu putem citi poza asta. Alege una JPG sau PNG, sau fă una nouă.";
+
 export async function shrinkPhoto(file: File): Promise<Blob> {
   let bitmap: ImageBitmap;
   try {
     bitmap = await createImageBitmap(file, { imageOrientation: "from-image" });
   } catch {
-    // a format this browser can't read, the server decides what to do with it
-    return file;
+    // An empty file, a format like HEIC, or not a photo at all. The server only takes JPEG, PNG and
+    // WEBP, which every browser can read, so it would refuse this one too.
+    throw new Error(unreadablePhoto);
   }
 
   const scale = Math.min(1, MAX_SIDE / Math.max(bitmap.width, bitmap.height));

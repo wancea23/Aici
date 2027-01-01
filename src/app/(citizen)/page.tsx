@@ -1,10 +1,12 @@
 import Link from "next/link";
+import { currentCitizen } from "@/features/citizens/session";
 import ReportForm from "@/features/reports/ReportForm";
 import SiteFooter from "@/ui/SiteFooter";
 import SiteHeader from "@/ui/SiteHeader";
 import { linkClass } from "@/ui/themed-styles";
 
-export default function Home() {
+export default async function Home() {
+  const citizen = await currentCitizen();
   return (
     <div className="flex min-h-screen flex-col bg-surface">
       <SiteHeader />
@@ -15,7 +17,7 @@ export default function Home() {
             Fă o poză, iar locația se adaugă singură. O poți muta pe hartă.
           </p>
           <div className="mt-space-lg">
-            <ReportForm />
+            <ReportForm account={citizen?.id ?? null} />
           </div>
         </section>
 

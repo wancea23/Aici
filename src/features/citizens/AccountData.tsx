@@ -7,6 +7,7 @@ import Icon from "@/ui/Icon";
 import { sendJson } from "@/ui/api";
 import { field, ghostButton } from "@/features/citizens/profile/tones";
 import { CONFIRM_WORD } from "@/features/citizens/confirm-word";
+import { clearDraft } from "@/features/reports/draft";
 
 // Sits inside the profile's settings card, so it follows that page's light and dark palette.
 const button = `inline-flex h-8 items-center gap-2 rounded-lg px-3 text-xs font-semibold transition-colors disabled:opacity-50 ${ghostButton}`;
@@ -35,6 +36,7 @@ export default function AccountData({ hasPassword = true }: { hasPassword?: bool
       setBusy(false);
       return setError(res.data.error ?? "A apărut o eroare.");
     }
+    clearDraft(); // a report typed before signing in belongs to no account, and "/" would show it
     router.push("/");
     router.refresh();
   }
