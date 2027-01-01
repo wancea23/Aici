@@ -7,6 +7,7 @@ import { clearPendingLink, completePendingLink, currentPendingLink, startSocialS
 import { auditCitizen } from "@/features/citizens/accounts";
 import { checkSecondFactor } from "@/features/two-factor/store";
 import { appUrl, canSendMail, oauthLinkMail, sendMail } from "@/server/mail";
+import { readJson } from "@/server/http/read-json";
 import { safeNext } from "@/server/http/redirect";
 import { limitKey } from "@/server/http/request";
 import { fail, json, tooMany } from "@/server/http/responses";
@@ -33,7 +34,7 @@ async function handlePost(req: Request) {
     return fail(401, "Cererea de conectare a expirat. Începe din nou.", { restart: true });
   }
 
-  const parsed = input.safeParse(await req.json().catch(() => null));
+  const parsed = input.safeParse(await readJson(req));
   if (!parsed.success) return fail(400, "Scrie parola contului tău Aici.");
   const { password, code } = parsed.data;
 

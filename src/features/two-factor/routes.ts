@@ -15,6 +15,7 @@ import {
   startSetup,
   type AccountKind,
 } from "@/features/two-factor/store";
+import { readJson } from "@/server/http/read-json";
 import { clientInfo } from "@/server/http/request";
 import { safeNext } from "@/server/http/redirect";
 import { fail, json, tooMany } from "@/server/http/responses";
@@ -119,7 +120,7 @@ export async function setupRoute(req: Request, kind: AccountKind) {
     return fail(400, "Setează mai întâi o parolă din „Ai uitat parola?” înainte de a activa verificarea în doi pași.");
   }
 
-  const parsed = passwordInput.safeParse(await req.json().catch(() => null));
+  const parsed = passwordInput.safeParse(await readJson(req));
   if (!parsed.success) return fail(400, "Scrie parola.");
 
   const limitKey = `${kind}:${who.id}`;
@@ -151,7 +152,7 @@ export async function confirmRoute(req: Request, kind: AccountKind) {
     );
   }
 
-  const parsed = codeInput.safeParse(await req.json().catch(() => null));
+  const parsed = codeInput.safeParse(await readJson(req));
   if (!parsed.success) return fail(400, "Scrie codul din aplicație.");
 
   const limitKey = `${kind}:${who.id}`;
@@ -187,7 +188,7 @@ export async function disableRoute(req: Request, kind: AccountKind) {
   // also after a lost answer: without this the second try would say that the code is wrong
   if (!who.twoFactor) return fail(409, "Verificarea în doi pași este deja oprită.");
 
-  const parsed = disableInput.safeParse(await req.json().catch(() => null));
+  const parsed = disableInput.safeParse(await readJson(req));
   if (!parsed.success) return fail(400, "Scrie parola și codul din aplicație.");
 
   const limitKey = `${kind}:${who.id}`;
@@ -220,7 +221,7 @@ const STEP_IS_OVER = new Error("the step between password and code is over");
 export async function loginCodeRoute(req: Request, kind: AccountKind) {
   if (!sameOrigin(req)) return fail(403, "Cerere respinsă.");
 
-  const parsed = loginInput.safeParse(await req.json().catch(() => null));
+  const parsed = loginInput.safeParse(await readJson(req));
   if (!parsed.success) return fail(400, "Scrie codul din aplicație.");
 
   const restart = () => fail(401, "Au trecut mai mult de 5 minute. Scrie din nou parola.", { restart: true });

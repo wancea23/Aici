@@ -1,10 +1,14 @@
 // Brings an existing database up to date with this version of the app. Safe to run twice.
 //   npm run db:migrate
 // Run it once everyone is on this version: older code can't read encrypted reports.
-import type { TransactionSql } from "postgres";
-import sql from "@/server/db/owner";
+import postgres, { type TransactionSql } from "postgres";
+import { poolOptions } from "@/server/db/options";
 import { decryptBytes, encryptBytes, encryptText, isEncryptedBytes, isEncryptedText } from "@/server/security/crypto";
 import { photoFingerprint } from "@/features/photos/fingerprint";
+
+// Its own connection, without the 8 seconds limit of the site: changing a big table takes longer.
+const url = process.env.DATABASE_URL!;
+const sql = postgres(url, { ...poolOptions(url), query_timeout: 0, queue_timeout: 0 });
 
 const coarse = (x: number) => Math.round(x * 1000) / 1000;
 
@@ -326,6 +330,11 @@ async function main() {
     where status in ('nou', 'in_lucru')
   `;
   await sql`create index if not exists staff_rate_limits_last_idx on staff_rate_limits (last_attempt_at)`;
+  // The last sign in of each staff account, for /admin (see init.sql).
+  await sql`
+    create index if not exists staff_audit_login_idx on staff_audit_log (actor_id, created_at desc)
+    where action = 'auth.login' and status = 'success'
+  `;
 
   await sql.begin(resetAccess);
 

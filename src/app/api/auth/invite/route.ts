@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { sameOrigin } from "@/server/security/csrf";
+import { readJson } from "@/server/http/read-json";
 import { clientInfo } from "@/server/http/request";
 import { fail, json, tooMany } from "@/server/http/responses";
 import { peek, recordFailure, rules } from "@/server/security/rate-limit";
@@ -21,7 +22,7 @@ const EXPIRED = "Invitația nu mai este valabilă. Cere una nouă administratoru
 async function handlePost(req: Request) {
   if (!sameOrigin(req)) return fail(403, "Cerere respinsă.");
 
-  const parsed = input.safeParse(await req.json().catch(() => null));
+  const parsed = input.safeParse(await readJson(req));
   if (!parsed.success) return fail(400, "Alege o parolă.");
   const client = clientInfo(req);
   const ipKey = client.ip ?? "unknown";

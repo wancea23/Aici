@@ -23,7 +23,7 @@ export type NearbyGroup = {
 // Takes the caller's own connection (see withAccess in server/db/access.ts) so this reads under
 // whatever identity, if any, that caller already set for row-level security.
 export async function openGroupsNear(
-  sql: postgres.Sql,
+  sql: postgres.ISql,
   category: string,
   lat: number,
   lng: number

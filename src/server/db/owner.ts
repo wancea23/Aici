@@ -7,9 +7,8 @@ const globalForDb = globalThis as unknown as { sql?: ReturnType<typeof postgres>
 
 const sql = globalForDb.sql ?? postgres(url, poolOptions(url));
 
-if (process.env.NODE_ENV !== "production") {
-  globalForDb.sql = sql;
-}
+// In production too: pages and API routes are built apart, and each part opened its own pool.
+globalForDb.sql = sql;
 
 export default sql;
 
