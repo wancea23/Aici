@@ -97,7 +97,7 @@ async function handlePatch(
     // The form goes back to the real status, so one picked by the operator has to be picked again.
     const next = !from
       ? "Copiază mesajul și reîncarcă pagina."
-      : status !== from
+      : status !== from && status !== result.from
         ? "Alege din nou statusul, apoi salvează."
         : "Verifică mesajul și salvează din nou.";
     return fail(

@@ -58,6 +58,9 @@ test("a page opened before a colleague's change can't undo it", async () => {
   const picked = await change(late.cookie, { status: "in_lucru", from: "nou", note: "Echipa vine" });
   assert.equal(picked.status, 409);
   assert.match(String(picked.data.error), /Alege din nou statusul/);
+  // unless it is the one the colleague set
+  const same = await change(late.cookie, { status: "rezolvat", from: "nou", note: "Groapa e reparată" });
+  assert.match(String(same.data.error), /Verifică mesajul/);
   assert.equal((await change(late.cookie, { status: "rezolvat", from: "rezolvat", note: "Verificam" })).status, 200);
 
   // A page from before the form sent `from`: it can't undo anything either, but a message still goes.
