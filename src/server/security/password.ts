@@ -89,8 +89,9 @@ function peppered(password: string) {
   return createHmac("sha256", key).update(normalizePassword(password)).digest("base64");
 }
 
-// Each hash takes about 19 MB and some CPU, so only a few run at once.
-const slots = Math.max(1, availableParallelism() - 1);
+// Each hash takes about 19 MB and some CPU, so only a few run at once. Two at most: hashing shares
+// Node's 4 background threads with file reads, gzip and photos, and those have to go on meanwhile.
+const slots = Math.min(2, Math.max(1, availableParallelism() - 1));
 let running = 0;
 const waiting: (() => void)[] = [];
 

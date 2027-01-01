@@ -61,7 +61,8 @@ const nextConfig = {
     return oldPaths.map(([source, destination]) => ({ source, destination, permanent: true }));
   },
   outputFileTracingIncludes: {
-    "/api/reports": ortIncludes,
+    // With "/route" at the end, or the routes below it (nearby, status) would carry the files too.
+    "/api/reports/route": ortIncludes,
   },
   outputFileTracingExcludes: {
     "*": ortExcludes,

@@ -330,6 +330,11 @@ async function main() {
     where status in ('nou', 'in_lucru')
   `;
   await sql`create index if not exists staff_rate_limits_last_idx on staff_rate_limits (last_attempt_at)`;
+  // The last sign in of each staff account, for /admin (see init.sql).
+  await sql`
+    create index if not exists staff_audit_login_idx on staff_audit_log (actor_id, created_at desc)
+    where action = 'auth.login' and status = 'success'
+  `;
 
   await sql.begin(resetAccess);
 

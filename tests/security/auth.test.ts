@@ -1,11 +1,18 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { stat } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
+import os from "node:os";
 
 // Fixed secrets for the tests, set before any module reads them.
 process.env.STAFF_PASSWORD_PEPPER = "11".repeat(32);
 process.env.DATA_ENCRYPTION_KEY = "22".repeat(32);
 process.env.ALTCHA_HMAC_KEY = "33".repeat(32);
+
+// The number of hashes at once depends on the processor, so every computer tests a large one.
+os.availableParallelism = () => 8;
+syncBuiltinESMExports();
 
 const load = {
   password: () => import("../../src/server/security/password"),
@@ -43,6 +50,16 @@ test("password hash round trip", async () => {
   assert.equal(needsRehash(hash), false);
   assert.equal(needsRehash("$argon2id$v=19$m=4096,t=3,p=1$c29tZXNhbHQ$aGFzaA"), true);
   assert.equal(await burnPasswordCheck("orice"), false);
+});
+
+test("many people signing in at once leave room for the rest of the server", async () => {
+  const { hashPassword } = await load.password();
+  let hashed = 0;
+  const hashes = Array.from({ length: 8 }, () => hashPassword("cal verde pe perete").then(() => hashed++));
+  // Reading a file needs one of the 4 threads that also hash.
+  await stat("package.json");
+  assert.ok(hashed < 4, `the file waited for ${hashed} hashes`);
+  await Promise.all(hashes);
 });
 
 test("breached password check", async () => {

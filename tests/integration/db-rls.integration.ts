@@ -116,12 +116,12 @@ test("schema has PostGIS, generated cell column, key indexes, and least-privileg
   const indexes = await sql<{ indexname: string }[]>`
     select indexname from pg_indexes
     where schemaname = 'public'
-      and indexname in ('reports_open_cell_idx', 'staff_rate_limits_last_idx', 'reports_geom_idx')
+      and indexname in ('reports_open_cell_idx', 'staff_rate_limits_last_idx', 'reports_geom_idx', 'staff_audit_login_idx')
     order by indexname
   `;
   assert.deepEqual(
     indexes.map((i) => i.indexname),
-    ["reports_geom_idx", "reports_open_cell_idx", "staff_rate_limits_last_idx"]
+    ["reports_geom_idx", "reports_open_cell_idx", "staff_audit_login_idx", "staff_rate_limits_last_idx"]
   );
 
   const { cellsNear } = await load.cells();
