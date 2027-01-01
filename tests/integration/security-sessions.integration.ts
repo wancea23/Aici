@@ -1,9 +1,7 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { createHmac } from "node:crypto";
-import { hash } from "@node-rs/argon2";
 import {
-  BASE_URL, PASSWORD, call, citizenCookie, loadCrypto, loadOwner, loadTokens, newCitizen, newCitizenSession, newStaff, newStaffSession, refusing, staffCookie, testIp, waitForBlocked, whileSaving,
+  BASE_URL, PASSWORD, call, citizenCookie, loadCrypto, loadOwner, loadPassword, loadTokens, newCitizen, newCitizenSession, newStaff, newStaffSession, refusing, staffCookie, testIp, waitForBlocked, whileSaving,
 } from "./security-helpers";
 
 after(async () => {
@@ -194,10 +192,8 @@ for (const kind of ["staff", "citizen"] as const) {
     const { sha256 } = await loadTokens();
     const wrong = await login(kind, (await newUser(kind)).email, "gresita");
     // what an earlier version with weaker settings saved, a sign in replaces it with a new hash
-    const pepper = Buffer.from(process.env.STAFF_PASSWORD_PEPPER!, "hex");
-    const olderHash = await hash(createHmac("sha256", pepper).update(PASSWORD.normalize("NFKC")).digest("base64"), {
-      algorithm: 2, memoryCost: 8192, timeCost: 2, parallelism: 1,
-    });
+    const { hashPassword } = await loadPassword();
+    const olderHash = await hashPassword(PASSWORD, { algorithm: 2, memoryCost: 8192, timeCost: 2, parallelism: 1 });
 
     for (const variant of ["password only", "two-step sign in", "older hash"]) {
       const user = await newUser(kind);
