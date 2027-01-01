@@ -62,15 +62,15 @@ export async function listPublicReports(details: boolean, limit = PUBLIC_LIMIT):
       select r.id, r.category, r.status, r.description,
              round(ST_Y(r.geom)::numeric, 3)::float8 as lat,
              round(ST_X(r.geom)::numeric, 3)::float8 as lng,
-             r.created_at,
-             1 + (select count(*) from reports m where m.duplicate_of = r.id)::int as count
+             r.created_at
       from reports r
       where r.status in (${statuses}) and r.duplicate_of is null
       order by r.created_at desc
       limit ${limit}
     `;
     return sql`
-      select * from ((${newest(sql`'nou', 'in_lucru'`)}) union all (${newest(sql`'rezolvat'`)})) shown
+      select shown.*, 1 + (select count(*) from reports m where m.duplicate_of = shown.id)::int as count
+      from ((${newest(sql`'nou', 'in_lucru'`)}) union all (${newest(sql`'rezolvat'`)})) shown
       order by status = 'rezolvat', created_at desc
       limit ${limit}
     `;
