@@ -1,8 +1,7 @@
 import "server-only";
 import { randomUUID } from "node:crypto";
 import { cookies } from "next/headers";
-import type { Sql } from "postgres";
-import sql from "@/server/db/owner";
+import sql, { type Db } from "@/server/db/owner";
 import { CITIZEN_COOKIE, OAUTH_LINK_COOKIE, OAUTH_STATE_COOKIE } from "@/server/security/cookie";
 import { decryptText, emailIndex, encryptText } from "@/server/security/crypto";
 import { newToken, sha256 } from "@/server/security/tokens";
@@ -181,9 +180,11 @@ export async function clearPendingLink() {
 // First in every transaction that connects a login or opens an account through one. A password
 // reset, a disconnect and turning on two-step sign in lock the same row: one that is just being
 // saved is waited for and seen here, one that comes later waits and ends what was made here.
-async function lockAccount(tx: Sql, userId: string) {
+async function lockAccount(tx: Db, userId: string) {
   const [account] = await tx<{ two_factor: boolean }[]>`
-    select totp_enabled_at is not null as two_factor from citizen_users where id = ${userId} for share
+    select totp_enabled_at is not null as two_factor from citizen_users
+    where id = ${userId}
+    for no key update
   `;
   return account;
 }
@@ -191,7 +192,7 @@ async function lockAccount(tx: Sql, userId: string) {
 // Insert first and ask why it was refused after. With a look before the insert, two requests at the
 // same moment both saw nothing, and the second one ended in a server error.
 async function addIdentity(
-  db: Sql,
+  db: Db,
   input: { userId: string; provider: OAuthProvider; providerUserHash: string }
 ): Promise<"linked" | "already_self" | "linked_to_other" | "provider_already_bound"> {
   const [added] = await db`
@@ -359,7 +360,7 @@ export async function unlinkIdentity(
     const [account] = await tx<{ has_password: boolean }[]>`
       select password_hash is not null as has_password
       from citizen_users where id = ${userId}
-      for update
+      for no key update
     `;
     if (!account) return "not_linked" as const;
 

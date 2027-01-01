@@ -41,11 +41,6 @@ export async function openLoginChallenge(kind: AccountKind, userId: string, db: 
   return () => setCookie(kind, token, CHALLENGE_SEC);
 }
 
-export async function startLoginChallenge(kind: AccountKind, userId: string) {
-  const giveCookie = await openLoginChallenge(kind, userId);
-  await giveCookie();
-}
-
 export async function currentLoginChallenge(kind: AccountKind): Promise<{ id: string; userId: string } | null> {
   const token = (await cookies()).get(challengeCookie(kind))?.value;
   if (!token || !tokenShape.test(token)) return null;
