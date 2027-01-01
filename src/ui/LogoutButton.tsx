@@ -24,9 +24,14 @@ export default function LogoutButton({
   async function logout() {
     setBusy(true);
     const res = await sendJson(endpoint);
+    if (!res.ok) {
+      // Maybe still signed in, and on a shared computer that has to be seen. An alert, because the
+      // button also sits in the narrow top bar of a phone, with no room for a message.
+      setBusy(false);
+      return window.alert("Nu te-am putut deconecta. Contul poate fi încă deschis, încearcă din nou.");
+    }
     router.push(to);
     router.refresh();
-    if (!res.ok) return; // maybe still signed in, so the unsaved text stays
     try {
       // what was typed in this tab and not saved must not wait here for the next person
       sessionStorage.clear();
