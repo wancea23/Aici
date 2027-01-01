@@ -60,7 +60,7 @@ const ABOUT =
   "schimbări de parolă) se păstrează separat și nu este inclus aici.";
 
 // A value that can't be decrypted shouldn't take the whole export down.
-function read(value: string, context: string) {
+export function read(value: string, context: string) {
   try {
     return decryptText(value, context);
   } catch (err) {

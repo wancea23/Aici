@@ -115,8 +115,10 @@ export function hashPassword(password: string) {
 // A malformed stored hash counts as a wrong password instead of a crash.
 export function verifyPassword(passwordHash: string, password: string) {
   return limited(async () => {
+    // Outside the try: a missing secret is our mistake, not a wrong password.
+    const input = peppered(password);
     try {
-      return await verify(passwordHash, peppered(password));
+      return await verify(passwordHash, input);
     } catch {
       return false;
     }

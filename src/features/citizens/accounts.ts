@@ -4,6 +4,7 @@ import sql from "@/server/db/owner";
 import { newToken, sha256 } from "@/server/security/tokens";
 import { audit } from "@/server/security/audit";
 import { decryptText, emailIndex, encryptText } from "@/server/security/crypto";
+import { read } from "@/features/citizens/personal-data";
 
 // A sign up turns into an account only when its email link is opened. Before that nothing
 // is in citizen_users, so nobody gets an account for an address they can't read.
@@ -96,13 +97,14 @@ export async function completeSignup(signup: Signup): Promise<{ id: string } | "
   });
 }
 
-// For the status emails. An account deleted since then is simply left out.
+// For the status emails. An account deleted since then is simply left out, and an address that
+// can't be read comes back empty, so the others still get their email.
 export async function citizenEmails(ids: string[]): Promise<Map<string, string>> {
   if (ids.length === 0) return new Map();
   const rows = await sql<{ id: string; email: string }[]>`
     select id, email from citizen_users where id in ${sql(ids)}
   `;
-  return new Map(rows.map((r) => [r.id, decryptText(r.email, `citizen:${r.id}:email`)]));
+  return new Map(rows.map((r) => [r.id, read(r.email, `citizen:${r.id}:email`)]));
 }
 
 export async function rehashCitizenPassword(id: string, passwordHash: string) {

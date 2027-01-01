@@ -138,6 +138,17 @@ test("a photo over the size limit is refused", async () => {
   assert.notEqual(await send(MAX_UPLOAD_BYTES + 1), 201, "just over the limit of the photo");
 });
 
+test("one address that can't be read does not stop the status emails of the others", async () => {
+  const { default: sql } = await loadOwner();
+  const { citizenEmails } = await import("../../src/features/citizens/accounts");
+  const [broken, good] = [await newCitizen(), await newCitizen()];
+  await sql`update citizen_users set email = 'enc:v1:broken' where id = ${broken.id}`;
+
+  const emails = await citizenEmails([broken.id, good.id]);
+  assert.equal(emails.get(good.id), good.email);
+  assert.ok(!emails.get(broken.id));
+});
+
 test("pages that show personal data carry the content security policy too", async () => {
   const staff = await newStaffSession((await newStaff("admin")).id);
   const citizen = await newCitizenSession((await newCitizen()).id);
