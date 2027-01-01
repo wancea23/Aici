@@ -7,6 +7,7 @@ import type { OAuthProvider } from "@/features/oauth/providers";
 import type { LinkedIdentity } from "@/features/oauth/store";
 import TwoFactorPanel from "@/features/two-factor/TwoFactorPanel";
 import type { TwoFactorStatus } from "@/features/two-factor/store";
+import { publicDetails } from "@/server/env";
 import { civicScore } from "@/features/citizens/civic-score";
 import type { CitizenReport } from "@/features/reports/queries";
 import ProfileHub from "@/features/citizens/profile/ProfileHub";
@@ -84,7 +85,7 @@ export default function ProfileView({
             <div className="mt-5 border-t border-slate-100 pt-5 dark:border-slate-700/50">
               <TwoFactorPanel api="/api/citizen/2fa" status={twoFactor} look="citizen" hasPassword={hasPassword} />
             </div>
-            <AccountData hasPassword={hasPassword} />
+            <AccountData hasPassword={hasPassword} publicPhotos={publicDetails()} />
           </section>
         </main>
       </div>

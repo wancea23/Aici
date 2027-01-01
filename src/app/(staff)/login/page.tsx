@@ -9,17 +9,28 @@ import { safeNext } from "@/server/http/redirect";
 
 export const metadata: Metadata = { title: "Autentificare" };
 
+// Said after an invitation or a reset link was used. The address only picks one of these texts.
+const doneTexts = new Map([
+  ["invite", "Contul tău e gata. Autentifică-te cu emailul din invitație și parola aleasă."],
+  ["reset", "Parola e schimbată. Autentifică-te cu parola nouă."],
+]);
+
 export default async function LoginPage({
   searchParams,
 }: {
-  searchParams: Promise<{ next?: string }>;
+  searchParams: Promise<{ next?: string; done?: string }>;
 }) {
-  const next = safeNext((await searchParams).next);
+  const params = await searchParams;
+  const next = safeNext(params.next);
+  const done = doneTexts.get(params.done ?? "");
 
   if (await currentSession()) redirect(next);
 
   return (
     <AuthCard title="Autentificare" subtitle="Doar pentru angajații primăriei.">
+      {done && (
+        <p className="mb-5 rounded-lg bg-primary/10 p-space-md font-body-sm text-body-sm text-primary">{done}</p>
+      )}
       <LoginForm next={next}>
         <p className="font-body-sm text-body-sm text-on-surface-variant">
           Ai uitat parola? Cere administratorului un link de resetare.

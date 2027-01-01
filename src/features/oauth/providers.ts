@@ -1,17 +1,8 @@
+import "server-only";
 import { createHash, createHmac, randomBytes } from "node:crypto";
+import { OAUTH_PROVIDERS, type OAuthProvider } from "@/features/oauth/labels";
 
-export const OAUTH_PROVIDERS = ["google", "facebook", "github"] as const;
-export type OAuthProvider = (typeof OAUTH_PROVIDERS)[number];
-
-export const providerLabels: Record<OAuthProvider, string> = {
-  google: "Google",
-  facebook: "Facebook",
-  github: "GitHub",
-};
-
-export function isOAuthProvider(value: string): value is OAuthProvider {
-  return (OAUTH_PROVIDERS as readonly string[]).includes(value);
-}
+export { OAUTH_PROVIDERS, isOAuthProvider, providerLabels, type OAuthProvider } from "@/features/oauth/labels";
 
 export type ProviderConfig = {
   provider: OAuthProvider;
@@ -94,6 +85,8 @@ export function parseLoopbackTestBase(raw: string | undefined): string | null {
   }
 }
 
+let testBaseReported = false;
+
 export function providerConfig(
   provider: OAuthProvider,
   env: Record<string, string | undefined> = process.env
@@ -104,8 +97,13 @@ export function providerConfig(
   if (!clientId || !clientSecret) return null;
 
   const live = LIVE_ENDPOINTS[provider];
-  const testBase = parseLoopbackTestBase(env.OAUTH_TEST_BASE_URL);
+  // Never on Vercel, where the real visitors are. NODE_ENV can't tell, CI tests a production build.
+  const testBase = env.VERCEL ? null : parseLoopbackTestBase(env.OAUTH_TEST_BASE_URL);
   if (testBase) {
+    if (!testBaseReported) {
+      console.warn(`OAUTH_TEST_BASE_URL is set: whatever runs on ${testBase} decides who signs in. Only for tests.`);
+      testBaseReported = true;
+    }
     return {
       provider,
       clientId,
@@ -295,4 +293,16 @@ async function fetchGitHubProfile(
     email,
     emailVerified: email !== null,
   };
+}
+
+const WARN_EVERY_MS = 10 * 60 * 1000;
+let warnedAt = 0;
+
+// Anybody can open the return address without a sign in, so that writes no audit row. But it also
+// happens to everybody when APP_URL is not the address the site is used at, and then the team has to
+// find out. So one line in the server log, at most every 10 minutes, or a stranger could fill it.
+export function warnNoCookie(provider: string) {
+  if (Date.now() - warnedAt < WARN_EVERY_MS) return;
+  warnedAt = Date.now();
+  console.warn(`oauth return from ${provider} without our cookie. If this keeps coming back, check APP_URL.`);
 }

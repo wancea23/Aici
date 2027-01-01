@@ -14,7 +14,7 @@ import {
 } from "@/features/reports/validation";
 import { howMany } from "@/ui/format";
 import MapUnavailable from "@/features/map/MapUnavailable";
-import { chisinau, createMap, mapStyle, pinShape, romanianLabels } from "@/features/map/setup";
+import { chisinau, createMap, pinShape } from "@/features/map/setup";
 import { bubbleSize, clusterPoints } from "@/features/map/cluster";
 import {
   formatBadgeCount,
@@ -29,6 +29,7 @@ import {
   categoryIcon,
   createReportPopup,
   createStackPopup,
+  focusCard,
   type StackPopupController,
 } from "@/features/map/popups";
 
@@ -76,24 +77,24 @@ export default function ReportsMap({ reports, selection, onPick, photos = true, 
   // the controls are placed once, when the map is made
   const publicTools = useRef(Boolean(area));
   const map = useRef<maplibregl.Map | null>(null);
-  // true after the map's first load event; m.loaded() goes false again while tiles load
-  const ready = useRef(false);
   const entries = useRef(new Map<string, SpotEntry>());
   const reportSpot = useRef(new Map<string, string>());
   const selectionId = useRef<string | null>(null);
   // redraws pins and bubbles for the current zoom, set by the effect that makes the pins
   const layout = useRef<(() => void) | null>(null);
+  // true until the map has been given its first view
+  const fresh = useRef(true);
+  // the report picked in the list, while the map is still flying to it
+  const flyingTo = useRef<string | null>(null);
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
     const m = createMap({
       container: box.current!,
-      style: mapStyle,
       center: chisinau,
       zoom: 11,
       dragRotate: false,
       pitchWithRotate: false,
-      attributionControl: { compact: true },
     });
     if (!m) {
       setFailed(true);
@@ -104,18 +105,13 @@ export default function ReportsMap({ reports, selection, onPick, photos = true, 
     const corner = publicTools.current ? "bottom-right" : "top-left";
     m.addControl(new maplibregl.NavigationControl({ showCompass: false }), corner);
     if (publicTools.current) m.addControl(new maplibregl.GeolocateControl({ fitBoundsOptions: { maxZoom: 15 } }), corner);
-    m.on("load", () => {
-      ready.current = true;
-      romanianLabels(m);
-      // the credits start folded into the (i) button, open they cover half of a small map
-      box.current?.querySelector(".maplibregl-ctrl-attrib")?.classList.remove("maplibregl-compact-show");
-    });
     map.current = m;
+    fresh.current = true;
 
     return () => {
       m.remove();
       map.current = null;
-      ready.current = false;
+      framed.current = false;
     };
   }, []);
 
@@ -128,16 +124,6 @@ export default function ReportsMap({ reports, selection, onPick, photos = true, 
     entries.current = spotMap;
     reportSpot.current = byReport;
 
-    // Close every open popup except an optional spot so at most one card is open at a time.
-    const closeOtherPopups = (exceptKey?: string) => {
-      for (const [key, entry] of spotMap) {
-        if (key === exceptKey) continue;
-        if (entry.stack?.popup.isOpen()) entry.stack.popup.remove();
-        const lonePopup = entry.marker.getPopup();
-        if (lonePopup?.isOpen()) entry.marker.togglePopup();
-      }
-    };
-
     const spots = groupSpots(reports);
     const approximate = Boolean(area);
 
@@ -149,12 +135,22 @@ export default function ReportsMap({ reports, selection, onPick, photos = true, 
       if (spot.reports.length === 1) {
         const r = spot.reports[0];
         const el = pin(r);
-        el.addEventListener("click", () => {
-          closeOtherPopups(spot.key);
-          onPick(r.id);
-        });
         const marker = new maplibregl.Marker({ element: el, anchor: "bottom" }).setLngLat([spot.lng, spot.lat]);
-        if (popups) marker.setPopup(createReportPopup(r, photos, approximate));
+        if (popups) marker.setPopup(createReportPopup(r, m, el, photos, approximate));
+        const pick = () => {
+          closeCards(spotMap, spot.key);
+          onPick(r.id);
+        };
+        el.addEventListener("click", pick);
+        // MapLibre has its own Enter and Space for this, but forgets it when the pin goes on the map
+        el.addEventListener("keydown", (e) => {
+          if (e.key !== "Enter" && e.key !== " ") return;
+          e.preventDefault();
+          pick();
+          marker.togglePopup();
+          const popup = marker.getPopup();
+          if (popup) focusCard(popup);
+        });
         spotMap.set(spot.key, { spot, marker, stack: null });
       } else {
         const { el, button } = stackPin(spot);
@@ -163,6 +159,7 @@ export default function ReportsMap({ reports, selection, onPick, photos = true, 
           ? createStackPopup({
               spot,
               map: m,
+              pin: button,
               photos,
               approximate,
               onPick,
@@ -177,7 +174,7 @@ export default function ReportsMap({ reports, selection, onPick, photos = true, 
             if (stack.popup.isOpen()) {
               stack.popup.remove();
             } else {
-              closeOtherPopups(spot.key);
+              closeCards(spotMap, spot.key);
               stack.openList();
             }
           } else {
@@ -200,6 +197,7 @@ export default function ReportsMap({ reports, selection, onPick, photos = true, 
     // only what is on screen (with half a screen around it, so a short drag finds them there
     // already) is drawn at all. Everything else stays off the page until the map gets to it.
     const redraw = () => {
+      const focusInside = m.getContainer().contains(document.activeElement);
       for (const b of bubbles) b.remove();
       bubbles = [];
       const { clientWidth: w, clientHeight: h } = m.getContainer();
@@ -227,11 +225,7 @@ export default function ReportsMap({ reports, selection, onPick, photos = true, 
                 m,
                 (key) => {
                   layout.current?.();
-                  const entry = spotMap.get(key);
-                  if (entry?.stack) {
-                    closeOtherPopups(key);
-                    entry.stack.openList();
-                  }
+                  openCard(entries.current, key);
                 }
               ).addTo(m)
             );
@@ -249,36 +243,31 @@ export default function ReportsMap({ reports, selection, onPick, photos = true, 
           onMap.delete(key);
         }
       }
+      // the bubble or pin the keyboard was on is gone: go on from the map, its pins come right after
+      if (focusInside && document.activeElement === document.body) m.getCanvas().focus({ preventScroll: true });
     };
     layout.current = redraw;
-    if (ready.current) redraw();
-    else m.once("load", redraw);
+    redraw();
     m.on("moveend", redraw);
 
     const inside = area
       ? reports.filter((r) => r.lng >= area[0] && r.lat >= area[1] && r.lng <= area[2] && r.lat <= area[3])
       : reports;
-    if (inside.length > 0 && !(area && framed.current)) {
+    // framing the pins would stop a flight to a picked report that is still in the new list
+    const onTheWay = flyingTo.current !== null && byReport.has(flyingTo.current);
+    if (inside.length > 0 && !(area && framed.current) && !onTheWay) {
       framed.current = true;
       const bounds = new maplibregl.LngLatBounds();
       for (const r of inside) bounds.extend([r.lng, r.lat]);
-      // the box can still be growing when the map is made (its css comes in a moment later),
-      // so frame the pins once it has loaded, at its real size
-      const frame = () => {
-        m.resize();
-        m.fitBounds(bounds, {
-          padding: { top: 70, bottom: 30, left: 40, right: 40 },
-          maxZoom: 15,
-          animate: false,
-        });
-      };
-      if (ready.current) frame();
-      else m.once("load", frame);
+      m.fitBounds(bounds, {
+        padding: { top: 70, bottom: 30, left: 40, right: 40 },
+        maxZoom: 15,
+        animate: false,
+      });
     }
 
     return () => {
       m.off("moveend", redraw);
-      m.off("load", redraw);
       layout.current = null;
       for (const b of bubbles) b.remove();
       for (const entry of spotMap.values()) {
@@ -298,56 +287,80 @@ export default function ReportsMap({ reports, selection, onPick, photos = true, 
     }
   }, [selection, reports]);
 
+  // A report picked in the list: fly to its pin and open its card. On the profile one is picked
+  // from the start, and then the map opens right there, without loading a view it only leaves.
   useEffect(() => {
+    const duration = fresh.current ? 0 : 600;
+    fresh.current = false;
     if (selection?.from !== "list") return;
     const m = map.current;
-    const key = reportSpot.current.get(selection.id);
+    const { id } = selection;
+    const key = reportSpot.current.get(id);
     const entry = key ? entries.current.get(key) : null;
     if (!m || !entry) return;
 
-    for (const [otherKey, other] of entries.current) {
-      if (otherKey === key) continue;
-      if (other.stack?.popup.isOpen()) other.stack.popup.remove();
-      if (other.marker.getPopup()?.isOpen()) other.marker.togglePopup();
+    closeCards(entries.current, key);
+    // If we are already looking right at this stack with its card open, switch straight to the report.
+    if (entry.stack?.popup.isOpen() && m.getZoom() >= clusterUntilZoom) {
+      entry.stack.openDetail(id);
+      return;
     }
 
-    let cancelled = false;
-    const openTarget = () => {
-      if (cancelled) return;
+    const land = () => {
+      flyingTo.current = null;
       // the pin may have been inside a bubble until now
       layout.current?.();
-      if (entry.stack) {
-        entry.stack.openDetail(selection.id);
-      } else {
-        const popup = entry.marker.getPopup();
-        if (popup && !popup.isOpen()) entry.marker.togglePopup();
-      }
+      openCard(entries.current, reportSpot.current.get(id), id);
     };
-
-    const fly = () => {
-      if (cancelled) return;
-      // If we are already looking right at this stack with its card open, switch straight to the report.
-      if (entry.stack?.popup.isOpen() && m.getZoom() >= clusterUntilZoom) {
-        entry.stack.openDetail(selection.id);
-        return;
-      }
-      m.flyTo({ center: entry.marker.getLngLat(), zoom: Math.max(m.getZoom(), clusterUntilZoom), duration: 600 });
-      m.once("moveend", openTarget);
-    };
-
-    // before load, wait so the first framing of the pins does not undo the flight
-    if (ready.current) fly();
-    else m.once("load", fly);
+    flyingTo.current = id;
+    flyToSpot(m, entry.marker.getLngLat(), duration, land);
 
     return () => {
-      cancelled = true;
-      m.off("load", fly);
-      m.off("moveend", openTarget);
+      flyingTo.current = null;
+      m.off("moveend", land);
     };
   }, [selection]);
 
   if (failed) return <MapUnavailable />;
-  return <div ref={box} className="h-full w-full" />;
+  // Escape closes the open card, wherever on the map the keyboard is
+  return (
+    <div
+      ref={box}
+      className="h-full w-full"
+      onKeyDown={(e) => {
+        if (e.key === "Escape") closeCards(entries.current);
+      }}
+    />
+  );
+}
+
+// Closes every open card except one, so at most one is open at a time.
+function closeCards(entries: Map<string, SpotEntry>, exceptKey?: string) {
+  for (const [key, { marker, stack }] of entries) {
+    if (key === exceptKey) continue;
+    for (const popup of [stack?.popup, marker.getPopup()]) if (popup?.isOpen()) popup.remove();
+  }
+}
+
+// Opens a spot's card when a flight to it ends. The list can change during the flight, which takes
+// the old pins off the map, and a flight that was cut short can end where the pin isn't drawn. So
+// the pin is looked up now, and without one on the map nothing opens.
+function openCard(entries: Map<string, SpotEntry>, key: string | undefined, id?: string) {
+  const entry = key ? entries.get(key) : null;
+  if (!entry?.marker.getElement().isConnected) return;
+  closeCards(entries, key);
+  if (entry.stack && id) entry.stack.openDetail(id);
+  else if (entry.stack) entry.stack.openList();
+  else if (!entry.marker.getPopup()?.isOpen()) entry.marker.togglePopup();
+}
+
+// Flies to a spot, close enough for it to show on its own, then calls onArrive. It listens before
+// the flight starts, because with "reduce motion" on the map is there at once. stop() comes first,
+// since the end of an earlier flight is a "moveend" too.
+function flyToSpot(m: maplibregl.Map, center: maplibregl.LngLatLike, duration: number, onArrive: () => void) {
+  m.stop();
+  m.once("moveend", onArrive);
+  m.flyTo({ center, zoom: Math.max(m.getZoom(), clusterUntilZoom), duration });
 }
 
 // One bubble for pins that would cover each other at this zoom, with how many there are. It sits
@@ -371,13 +384,8 @@ function bubble(group: MapReport[], m: maplibregl.Map, onArriveSingleSpot: (key:
   button.addEventListener("click", (e) => {
     e.stopPropagation();
     if (isSingleSpot(group)) {
-      const key = spotKey(group[0].lat, group[0].lng);
-      m.flyTo({
-        center: [group[0].lng, group[0].lat],
-        zoom: Math.max(m.getZoom(), clusterUntilZoom),
-        duration: 500,
-      });
-      m.once("moveend", () => onArriveSingleSpot(key));
+      const [{ lat, lng }] = group;
+      flyToSpot(m, [lng, lat], 500, () => onArriveSingleSpot(spotKey(lat, lng)));
       return;
     }
     const bounds = new maplibregl.LngLatBounds();

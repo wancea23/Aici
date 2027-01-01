@@ -569,15 +569,19 @@ test("A borrowed session can't add a way to sign in, and a password reset remove
   // After a reset from the email link neither the session nor the GitHub account opens it.
   const token = await createPasswordReset(userId);
   const newPassword = "AltaParolaSigura!2026#Test";
-  assert.equal((await postJson(new Jar(), "/api/citizen/reset", { token, password: newPassword })).status, 200);
+  const reset = await postJson(new Jar(), "/api/citizen/reset", { token, password: newPassword });
+  assert.equal(reset.status, 200);
+  assert.deepEqual(reset.data.disconnected, ["GitHub"], "the page has to say what was disconnected");
   assert.equal(await linkedCount(), 0);
+  const again = await createPasswordReset(userId);
+  assert.deepEqual((await postJson(new Jar(), "/api/citizen/reset", { token: again, password: newPassword })).data.disconnected, []);
   assert.equal((await postJson(desk, "/api/citizen/oauth/github", { password: newPassword })).status, 401);
   const thief = new Jar();
   await runOAuthFlow(thief, "github", github);
   assert.ok(!thief.has("aici_citizen"), "a login connected before the reset must not open the account");
 });
 
-test("Accounts without a password need a fresh sign in to connect a provider or delete the account", async () => {
+test("Accounts without a password need a fresh sign in to connect or disconnect a provider or delete the account", async () => {
   const { default: sql } = await loadOwner();
   const { emailIndex } = await import("../../src/server/security/crypto");
   const email = `oauth-old-${randomUUID().slice(0, 8)}@example.test`;
@@ -593,6 +597,7 @@ test("Accounts without a password need a fresh sign in to connect a provider or 
     where user_id = (select id from citizen_users where email_hash = ${emailIndex(email)})
   `;
   assert.equal((await postJson(jar, "/api/citizen/oauth/github", {})).status, 401);
+  assert.equal((await postJson(jar, "/api/citizen/oauth/unlink", { provider: "google" })).status, 401);
   assert.equal((await postJson(jar, "/api/citizen/delete", { email, confirm: "STERGE" })).status, 401);
   const left = await sql`select 1 from citizen_users where email_hash = ${emailIndex(email)}`;
   assert.equal(left.length, 1, "the account must still be there");

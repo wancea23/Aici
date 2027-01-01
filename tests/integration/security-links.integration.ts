@@ -1,7 +1,7 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { PASSWORD, call, loadOwner, newCitizen, newCitizenSession, newStaff, newStaffSession } from "./security-helpers";
+import { BASE_URL, PASSWORD, call, loadOwner, newCitizen, newCitizenSession, newStaff, newStaffSession } from "./security-helpers";
 
 // The links that go out by email or from an admin: confirm an address, choose a new password,
 // accept an invitation. Whoever holds one gets an account, so each works once and not for long.
@@ -114,6 +114,40 @@ test("staff links: 48 hours and 15 minutes, once, each only for its own purpose"
   assert.equal(await acceptInvite(lookedInvite!.id, `3-${email}`, "admin", "hash"), "used");
   const [{ password_hash }] = await sql`select password_hash from staff_users where id = ${user.id}`;
   assert.equal(password_hash, "hash-one");
+});
+
+test("a staff member who changes the password also turns off a reset link made before", async () => {
+  const { createResetLink } = await loadStaff();
+  const admin = await newStaff("admin");
+  const user = await newStaff("operator", PASSWORD);
+  const { cookie } = await newStaffSession(user.id);
+  const token = await createResetLink(user.id, user.email, admin.id);
+
+  assert.equal((await call("/api/auth/password", { body: { current: PASSWORD, password: `${PASSWORD} 2` }, cookie })).status, 200);
+  const late = await call("/api/auth/reset", { body: { token, password: `${PASSWORD} 3` } });
+  assert.equal(late.status, 400, "whoever holds the old link gets nothing");
+});
+
+test("the links an admin passes on start from APP_URL, and the login page says what was done", async () => {
+  const admin = await newStaffSession((await newStaff("admin")).id);
+  const user = await newStaff("operator", PASSWORD);
+  const email = `sec-invite-${randomUUID().slice(0, 8)}@example.test`;
+  const origin = new URL(process.env.APP_URL ?? BASE_URL).origin;
+
+  const invite = await call("/api/admin/staff", { body: { email, role: "operator" }, cookie: admin.cookie });
+  const reset = await call(`/api/admin/staff/${user.id}`, { body: { action: "reset_link" }, cookie: admin.cookie });
+  for (const [res, path, api, text] of [
+    [invite, "/invite", "/api/auth/invite", "Contul tău e gata."],
+    [reset, "/reset-password", "/api/auth/reset", "Parola e schimbată."],
+  ] as const) {
+    const link = new URL(String(res.data.link));
+    assert.equal(link.origin + link.pathname, origin + path);
+    const used = await call(api, { body: { token: link.searchParams.get("token"), password: `${PASSWORD} 2` } });
+    assert.equal(used.status, 200, used.text);
+    assert.ok((await call(String(used.data.next))).text.includes(text), `${used.data.next} must say it`);
+  }
+  // the address only picks one of the texts, it never brings its own
+  assert.ok(!(await call("/login?done=Suna+la+022")).text.includes("Suna la 022</p>"));
 });
 
 // Needs the internet: the server looks the password up at Have I Been Pwned. If the service is

@@ -52,7 +52,7 @@ async function handlePost(req: Request) {
     client,
     details: { role: invite.role },
   });
-  return json({ next: "/login" });
+  return json({ next: "/login?done=invite" });
 }
 
 export const POST = safeRoute(handlePost);

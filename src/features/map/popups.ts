@@ -17,6 +17,9 @@ import { formatDate, howMany, timeAgo } from "@/ui/format";
 // A big duplicate group would otherwise fill the popup and load every photo at once.
 const maxThumbs = 8;
 
+// A crowded spot's list is drawn this many rows at a time, more come while scrolling.
+const rowStep = 30;
+
 const singlePinOffsets: maplibregl.Offset = {
   center: [0, -25],
   top: [0, 4],
@@ -51,11 +54,20 @@ export type StackPopupController = {
 type StackPopupOptions = {
   spot: Spot<MapReport>;
   map: maplibregl.Map;
+  pin: HTMLElement;
   photos: boolean;
   approximate: boolean;
   onPick: (id: string) => void;
   getSelectedId: () => string | null;
   onOpenChange?: (open: boolean) => void;
+};
+
+type BuiltList = {
+  status: string | null;
+  header: HTMLElement;
+  listEl: HTMLElement;
+  rows: Map<string, HTMLElement>;
+  scrollTop: number;
 };
 
 export function categoryIcon(category: string, attrs: Record<string, string | number>) {
@@ -68,13 +80,22 @@ function uiIcon(node: IconNode, attrs: Record<string, string | number>) {
 
 // Single-report popup: filled on first open so photos only load when someone inspects the pin.
 // Defaults to approximate=true (fail-closed) so public map popups never show exact coordinates.
-export function createReportPopup(r: MapReport, photos: boolean, approximate = true) {
+export function createReportPopup(
+  r: MapReport,
+  map: maplibregl.Map,
+  pin: HTMLElement,
+  photos: boolean,
+  approximate = true
+) {
   const card = new maplibregl.Popup({
     maxWidth: "none",
     closeButton: false,
+    focusAfterOpen: false,
     offset: singlePinOffsets,
   });
   card.once("open", () => card.setDOMContent(photos ? staffCard(r, "w-64", approximate) : publicCard(r, "w-64")));
+  card.on("open", () => ensurePopupInView(map, card));
+  card.on("close", () => focusPin(pin));
   return card;
 }
 
@@ -83,6 +104,7 @@ export function createReportPopup(r: MapReport, photos: boolean, approximate = t
 export function createStackPopup({
   spot,
   map,
+  pin,
   photos,
   approximate,
   onPick,
@@ -95,6 +117,8 @@ export function createStackPopup({
   let activeReportId: string | null = null;
   let selectedId: string | null = getSelectedId();
   let mounted = false;
+  // the list as it was last drawn, for one status filter
+  let built: BuiltList | null = null;
 
   const root = document.createElement("div");
   root.className = "report-stack-popup w-[min(296px,calc(100vw-32px))] bg-white text-slate-900";
@@ -103,6 +127,7 @@ export function createStackPopup({
   const popup = new maplibregl.Popup({
     maxWidth: "none",
     closeButton: false,
+    focusAfterOpen: false,
     offset: stackPinOffsets,
   });
 
@@ -132,10 +157,6 @@ export function createStackPopup({
   }
 
   root.addEventListener("keydown", (e) => {
-    if (e.key === "Escape") {
-      closePopup(e);
-      return;
-    }
     if (view !== "detail") return;
     if (e.key === "ArrowLeft") {
       e.preventDefault();
@@ -147,23 +168,48 @@ export function createStackPopup({
   });
 
   function render() {
-    if (view === "detail" && activeReportId) {
-      const list = filteredReports();
-      const idx = list.findIndex((r) => r.id === activeReportId);
-      if (idx !== -1) {
-        renderDetail(list, idx);
-        if (popup.isOpen()) ensurePopupInView(map, popup);
-        return;
-      }
+    // The pressed button is usually gone after this, or loses the focus while the list is put back,
+    // so the keyboard gets a new place in the card.
+    const focused = root.contains(document.activeElement) ? (document.activeElement as HTMLElement) : null;
+    const action = focused?.dataset.stackAction;
+
+    const list = filteredReports();
+    const idx = view === "detail" ? list.findIndex((r) => r.id === activeReportId) : -1;
+    if (idx === -1) {
       view = "list";
+      showList();
+    } else {
+      renderDetail(list, idx);
     }
-    renderList();
+
+    if (focused && document.activeElement !== focused) {
+      const next =
+        view === "detail"
+          ? root.querySelector<HTMLElement>(`[data-stack-action="${action ?? "back"}"]`)
+          : action === "back"
+            ? built?.rows.get(activeReportId ?? "")
+            : root.querySelector<HTMLElement>("[aria-pressed=true]");
+      (next ?? root).focus({ preventScroll: true });
+    }
     if (popup.isOpen()) ensurePopupInView(map, popup);
   }
 
-  function renderList() {
+  // Coming back from a report shows the same list again. A new one would ask for all its photos again.
+  function showList() {
+    if (built?.status !== activeStatus) built = buildList();
+    markRows();
+    root.replaceChildren(built.header, built.listEl);
+    built.listEl.style.maxHeight = `${maxListHeight()}px`;
+    built.listEl.scrollTop = built.scrollTop;
+  }
+
+  function markRows() {
+    for (const [id, row] of built?.rows ?? []) row.className = rowClass(id === selectedId || id === activeReportId);
+  }
+
+  function buildList(): BuiltList {
     const list = filteredReports();
-    const frag = document.createDocumentFragment();
+    const rows = new Map<string, HTMLElement>();
 
     // Header
     const header = document.createElement("div");
@@ -222,8 +268,6 @@ export function createStackPopup({
     // Scrollable report rows
     const listEl = document.createElement("div");
     listEl.className = "report-stack-list divide-y divide-slate-100 overflow-y-auto";
-    listEl.style.maxHeight = `${maxListHeight()}px`;
-    listEl.setAttribute("role", "list");
     // Keep trackpad/mouse-wheel scrolling inside the list instead of zooming the map.
     listEl.addEventListener("wheel", (e) => e.stopPropagation(), { passive: true });
     listEl.addEventListener(
@@ -234,14 +278,10 @@ export function createStackPopup({
       { passive: true }
     );
 
-    for (const r of list) {
-      const isSelected = r.id === selectedId || r.id === activeReportId;
+    const addRow = (r: MapReport) => {
       const row = document.createElement("button");
       row.type = "button";
-      row.setAttribute("role", "listitem");
-      row.className =
-        "group flex w-full items-center gap-2.5 px-3.5 py-2.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-teal-700/50 " +
-        (isSelected ? "bg-teal-50/75 hover:bg-teal-50" : "bg-white hover:bg-slate-50");
+      row.className = rowClass(r.id === selectedId || r.id === activeReportId);
 
       const color = statusColors[r.status as Status] ?? "#64748b";
       const ink = statusInk[r.status as Status] ?? "#475569";
@@ -251,9 +291,10 @@ export function createStackPopup({
         const thumbWrap = document.createElement("div");
         thumbWrap.className = "relative h-10 w-10 flex-none";
         const img = document.createElement("img");
+        // before src, or the browser may start the download first
+        img.loading = "lazy";
         img.src = `/api/media/${r.id}`;
         img.alt = "";
-        img.loading = "lazy";
         img.className = "h-10 w-10 rounded-lg bg-slate-100 object-cover";
         const dot = document.createElement("span");
         dot.className = "absolute -bottom-0.5 -right-0.5 h-3 w-3 rounded-full border-2 border-white";
@@ -320,6 +361,7 @@ export function createStackPopup({
       row.append(body, chevron);
       row.addEventListener("click", (e) => {
         e.stopPropagation();
+        if (built) built.scrollTop = listEl.scrollTop;
         activeReportId = r.id;
         selectedId = r.id;
         view = "detail";
@@ -327,11 +369,21 @@ export function createStackPopup({
         render();
       });
 
+      rows.set(r.id, row);
       listEl.append(row);
-    }
+    };
 
-    frag.append(header, listEl);
-    root.replaceChildren(frag);
+    const addRows = () => list.slice(rows.size, rows.size + rowStep).forEach(addRow);
+    addRows();
+    listEl.addEventListener(
+      "scroll",
+      () => {
+        if (listEl.scrollHeight - listEl.scrollTop - listEl.clientHeight < 400) addRows();
+      },
+      { passive: true }
+    );
+
+    return { status: activeStatus, header, listEl, rows, scrollTop: 0 };
   }
 
   function renderDetail(list: MapReport[], idx: number) {
@@ -340,7 +392,8 @@ export function createStackPopup({
 
     // Compact top navigation bar: Back to list + stepper + close
     const nav = document.createElement("div");
-    nav.className = "flex items-center justify-between gap-1.5 border-b border-slate-100 bg-slate-50/95 px-2.5 py-2";
+    nav.className =
+      "sticky top-0 z-10 flex items-center justify-between gap-1.5 border-b border-slate-100 bg-slate-50/95 px-2.5 py-2";
 
     const back = document.createElement("button");
     back.type = "button";
@@ -397,6 +450,7 @@ export function createStackPopup({
 
   popup.on("close", () => {
     onOpenChange?.(false);
+    focusPin(pin);
   });
 
   function ensureOpen() {
@@ -417,6 +471,7 @@ export function createStackPopup({
       view = "list";
       selectedId = getSelectedId();
       ensureOpen();
+      focusCard(popup);
     },
     openDetail(reportId: string) {
       if (activeStatus && !spot.reports.some((r) => r.id === reportId && r.status === activeStatus)) {
@@ -429,11 +484,16 @@ export function createStackPopup({
     },
     setSelectedId(id: string | null) {
       selectedId = id;
-      if (popup.isOpen() && view === "list") {
-        render();
-      }
+      markRows();
     },
   };
+}
+
+function rowClass(selected: boolean) {
+  return (
+    "group flex w-full items-center gap-2.5 px-3.5 py-2.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-teal-700/50 " +
+    (selected ? "bg-teal-50/75 hover:bg-teal-50" : "bg-white hover:bg-slate-50")
+  );
 }
 
 function filterChip(
@@ -637,15 +697,34 @@ function statusChip(status: string, place = "absolute left-2.5 top-2.5") {
   return el;
 }
 
-// Gently pans the map if any edge of the open card extends outside the map container.
+// Opened from its pin, a card takes the focus, so the keyboard can go on in it. Opened from the list
+// next to the map it doesn't: MapLibre's own focusAfterOpen scrolled a phone away from the tapped
+// report, and took the letters typed in its form.
+export function focusCard(popup: maplibregl.Popup) {
+  popup.getElement()?.querySelector<HTMLElement>("a[href], button")?.focus({ preventScroll: true });
+}
+
+// A card that closes with the keyboard inside it leaves the focus nowhere. It goes back to the pin.
+function focusPin(pin: HTMLElement) {
+  if (document.activeElement === document.body) pin.focus({ preventScroll: true });
+}
+
+// Gently pans the map if any edge of the open card extends outside the map container. A card taller
+// than the map (a phone, a long text) scrolls inside.
 function ensurePopupInView(map: maplibregl.Map, popup: maplibregl.Popup) {
   requestAnimationFrame(() => {
     if (!popup.isOpen()) return;
     const popEl = popup.getElement();
     if (!popEl) return;
     const mapRect = map.getContainer().getBoundingClientRect();
-    const popRect = popEl.getBoundingClientRect();
     const pad = 16;
+    const content = popEl.querySelector<HTMLElement>(".maplibregl-popup-content");
+    const tip = 10;
+    if (content) {
+      content.style.maxHeight = `${mapRect.height - 2 * pad - tip}px`;
+      content.style.overflowY = "auto";
+    }
+    const popRect = popEl.getBoundingClientRect();
 
     let dx = 0;
     let dy = 0;

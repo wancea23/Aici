@@ -1,6 +1,6 @@
 import "server-only";
 import { randomUUID } from "node:crypto";
-import sql from "@/server/db/owner";
+import sql, { type Db } from "@/server/db/owner";
 import { newToken, sha256 } from "@/server/security/tokens";
 import { audit } from "@/server/security/audit";
 import { decryptText, emailIndex, encryptText } from "@/server/security/crypto";
@@ -107,8 +107,8 @@ export async function citizenEmails(ids: string[]): Promise<Map<string, string>>
   return new Map(rows.map((r) => [r.id, read(r.email, `citizen:${r.id}:email`)]));
 }
 
-export async function rehashCitizenPassword(id: string, passwordHash: string) {
-  await sql`update citizen_users set password_hash = ${passwordHash}, updated_at = now() where id = ${id}`;
+export async function rehashCitizenPassword(id: string, passwordHash: string, db: Db = sql) {
+  await db`update citizen_users set password_hash = ${passwordHash}, updated_at = now() where id = ${id}`;
 }
 
 // From the c5 research: a reset link lasts 15 minutes and works once.
@@ -145,7 +145,7 @@ export async function findPasswordReset(token: string): Promise<PasswordReset | 
 // Using the link, saving the password and signing out every device happen together, so the
 // link works once and a session someone else may hold ends with the old password. Connected
 // Google, Facebook and GitHub logins go too, one of them may belong to that someone else. The
-// owner connects theirs again by clicking it once and typing the new password.
+// page and the email after the reset tell the owner, who connects theirs again from the profile.
 export async function redeemPasswordReset(reset: PasswordReset, passwordHash: string): Promise<boolean> {
   return sql.begin(async (tx) => {
     const [taken] = await tx`
@@ -157,6 +157,8 @@ export async function redeemPasswordReset(reset: PasswordReset, passwordHash: st
     await tx`delete from citizen_sessions where user_id = ${reset.userId}`;
     await tx`delete from citizen_identities where user_id = ${reset.userId}`;
     await tx`delete from oauth_pending_links where user_id = ${reset.userId}`;
+    // a connection that was started from the profile and waits for Google, Facebook or GitHub
+    await tx`delete from oauth_states where user_id = ${reset.userId}`;
     await tx`delete from login_challenges where account_type = 'citizen' and user_id = ${reset.userId}`;
     return true;
   });

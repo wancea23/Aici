@@ -49,7 +49,8 @@ export type CitizenExport = {
     // when two-step sign in was turned on, or null; the secret and backup codes are never exported
     two_factor_enabled_at: string | null;
     // external sign-in providers linked to this account; raw provider IDs and tokens are never stored
-    linked_providers: { provider: string; linked_at: string }[];
+    // email: only for logins connected when the app still kept that address, null for the others
+    linked_providers: { provider: string; linked_at: string; email: string | null }[];
   };
   sessions: { created_at: string; last_active_at: string; expires_at: string }[];
   reports: ExportedReport[];
@@ -69,7 +70,8 @@ export function read(value: string, context: string) {
   }
 }
 
-export function shapeReport(row: ReportRow): ExportedReport {
+// base: the address of the site, so the photo links also work from the downloaded file.
+export function shapeReport(row: ReportRow, base: string): ExportedReport {
   const exact = row.location ? read(row.location, `report:${row.id}:location`) : "";
   const [lat, lng] = exact.split(",").map(Number);
 
@@ -81,7 +83,7 @@ export function shapeReport(row: ReportRow): ExportedReport {
     created_at: new Date(row.created_at).toISOString(),
     exact_location: Number.isFinite(lat) && Number.isFinite(lng) ? { lat, lng } : null,
     public_location: { lat: row.public_lat, lng: row.public_lng },
-    photo: row.has_photo ? `/api/media/${row.id}` : null,
+    photo: row.has_photo ? `${base}/api/media/${row.id}` : null,
     grouped_under: row.duplicate_of,
     history: row.events.map((e) => ({
       at: new Date(e.at).toISOString(),
@@ -94,7 +96,7 @@ export function shapeReport(row: ReportRow): ExportedReport {
 
 // Scoped by the id from the session everywhere, never by anything in the request. The
 // reports go through the restricted connection, so row-level security checks it again.
-export async function exportCitizenData(citizenId: string): Promise<CitizenExport> {
+export async function exportCitizenData(citizenId: string, base: string): Promise<CitizenExport> {
   const [[account], identities, sessions, reports] = await Promise.all([
     sql<{
       email: string;
@@ -106,8 +108,8 @@ export async function exportCitizenData(citizenId: string): Promise<CitizenExpor
       select email, created_at, email_verified_at, password_hash is not null as has_password, totp_enabled_at
       from citizen_users where id = ${citizenId}
     `,
-    sql<{ provider: string; created_at: string }[]>`
-      select provider, created_at from citizen_identities
+    sql<{ id: string; provider: string; provider_email: string | null; created_at: string }[]>`
+      select id, provider, provider_email, created_at from citizen_identities
       where user_id = ${citizenId}
       order by created_at
     `,
@@ -147,6 +149,7 @@ export async function exportCitizenData(citizenId: string): Promise<CitizenExpor
       linked_providers: identities.map((i) => ({
         provider: i.provider,
         linked_at: new Date(i.created_at).toISOString(),
+        email: i.provider_email ? read(i.provider_email, `identity:${i.id}:email`) : null,
       })),
     },
     sessions: sessions.map((s) => ({
@@ -154,7 +157,7 @@ export async function exportCitizenData(citizenId: string): Promise<CitizenExpor
       last_active_at: new Date(s.last_active_at).toISOString(),
       expires_at: new Date(s.expires_at).toISOString(),
     })),
-    reports: reports.map(shapeReport),
+    reports: reports.map((row) => shapeReport(row, base)),
   };
 }
 
@@ -165,8 +168,10 @@ export async function exportCitizenData(citizenId: string): Promise<CitizenExpor
 export async function deleteCitizenAccount(citizenId: string, email: string) {
   await sql.begin(async (tx) => {
     await tx`delete from citizen_signups where email_hash = ${emailIndex(email)}`;
+    // the account first and then the rest, like everywhere else: in the other order this and a
+    // sign in at the same moment could each wait for what the other one holds
+    await tx`delete from citizen_users where id = ${citizenId}`;
     // the only table without a foreign key, since it holds staff sign ins too
     await tx`delete from login_challenges where account_type = 'citizen' and user_id = ${citizenId}`;
-    await tx`delete from citizen_users where id = ${citizenId}`;
   });
 }

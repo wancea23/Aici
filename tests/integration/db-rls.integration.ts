@@ -413,6 +413,34 @@ test("A01: listReports decrypts exact coordinates for staff while listPublicRepo
   }
 });
 
+test("the panel says when a text or a location can't be decrypted", async () => {
+  const { default: sql } = await load.owner();
+  const { listReports } = await load.queries();
+  const broken = `enc:v1:${"A".repeat(80)}`;
+  const id = randomUUID();
+  await sql`
+    insert into reports (id, category, description, location, status, geom)
+    values (${id}, 'groapa', ${broken}, ${broken}, 'nou', ST_SetSRID(ST_MakePoint(28.841, 47.031), 4326))
+  `;
+  await sql`
+    insert into report_events (id, report_id, status, previous_status, note)
+    values (${randomUUID()}, ${id}, 'nou', 'nou', ${broken})
+  `;
+  try {
+    const [report] = await listReports({ filter: null, page: 1, code: id.slice(0, 8) });
+    assert.deepEqual(report.damaged, { description: true, location: true });
+    assert.deepEqual([report.description, report.exactLocation], ["", false]);
+    assert.equal(report.events[0].damaged, true);
+
+    // nothing written, or a row from before the exact location was kept, is not damaged
+    await sql`update reports set description = '', location = '' where id = ${id}`;
+    const [empty] = await listReports({ filter: null, page: 1, code: id.slice(0, 8) });
+    assert.deepEqual(empty.damaged, { description: false, location: false });
+  } finally {
+    await sql`delete from reports where id = ${id}`;
+  }
+});
+
 test("the panel reaches every report page by page, and its totals count all of them", async () => {
   const { default: sql } = await load.owner();
   const { countReports, listReports } = await load.queries();
@@ -481,6 +509,15 @@ test("the panel reaches every report page by page, and its totals count all of t
     const overdue = await readAll("overdue");
     for (const r of edge) assert.equal(overdue.has(r.id), r.late);
     assert.ok(!overdue.has(closed), "a closed report has no deadline");
+
+    const dates = (await listReports({ filter: "overdue", page: 1 })).map((r) => r.created_at);
+    assert.deepEqual(dates, [...dates].sort(), "the longest overdue comes first");
+
+    // A citizen's code finds the report, or the group it was put under.
+    for (const [asked, shown] of [[edge[0].id, edge[0].id], [grouped, many[0]]]) {
+      const found = await listReports({ filter: null, page: 1, code: asked.slice(0, 8) });
+      assert.deepEqual(found.map((r) => r.id), [shown]);
+    }
   } finally {
     await sql`delete from reports where id = any(${inserted}::uuid[])`;
   }

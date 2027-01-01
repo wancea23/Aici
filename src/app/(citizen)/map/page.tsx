@@ -3,8 +3,9 @@ import { Info } from "lucide";
 import Icon from "@/ui/Icon";
 import SiteFooter from "@/ui/SiteFooter";
 import SiteHeader from "@/ui/SiteHeader";
+import { howMany } from "@/ui/format";
 import PublicMap from "@/features/map/PublicMap";
-import { cachedPublicReports } from "@/features/reports/queries";
+import { cachedPublicReports, PUBLIC_LIMIT } from "@/features/reports/queries";
 import { publicDetails } from "@/server/env";
 
 export const metadata: Metadata = { title: "Harta sesizărilor" };
@@ -26,6 +27,8 @@ export default async function MapPage() {
           <p className="font-body-sm text-body-sm text-on-surface-variant">
             Locațiile sunt aproximative, cam 100 m.
             {details ? "" : " Pozele și descrierile le vede doar primăria, ca să nu se afle cine a raportat."}
+            {reports.length >= PUBLIC_LIMIT &&
+              ` Pe hartă încap cel mult ${howMany(PUBLIC_LIMIT, "sesizări")}, întâi cele nerezolvate.`}
           </p>
         </div>
       </main>

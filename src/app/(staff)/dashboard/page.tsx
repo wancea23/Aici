@@ -20,7 +20,7 @@ export default async function Panou({ searchParams }: Props) {
 
   return (
     <StaffShell user={user} title="Panou primărie">
-      <ReportsBoard reports={reports} totals={totals} view={view} />
+      <ReportsBoard reports={reports} totals={totals} view={view} staffId={user.id} />
     </StaffShell>
   );
 }

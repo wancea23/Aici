@@ -54,25 +54,26 @@ test("the confirmation word takes both spellings, nothing else", async () => {
 
 test("an exported report carries the decrypted text and both points", async () => {
   const { shapeReport } = await load.data();
-  const out = shapeReport(await row());
+  const out = shapeReport(await row(), "https://aici.example");
 
   assert.equal(out.description, "Groapă lângă bloc");
   assert.deepEqual(out.exact_location, { lat: 47.01234, lng: 28.86789 });
   assert.deepEqual(out.public_location, { lat: 47.012, lng: 28.868 });
-  assert.equal(out.photo, `/api/media/${REPORT}`);
+  // the file is read far from the site, so half an address would open nothing
+  assert.equal(out.photo, `https://aici.example/api/media/${REPORT}`);
   assert.equal(out.history[0].message, "Am trimis echipa.");
   assert.equal(out.history[0].previous, "nou");
 });
 
 test("a report without a photo carries no link to one", async () => {
   const { shapeReport } = await load.data();
-  const out = shapeReport(await row({ has_photo: false }));
+  const out = shapeReport(await row({ has_photo: false }), "");
   assert.equal(out.photo, null);
 });
 
 test("an old report saved before encryption still exports", async () => {
   const { shapeReport } = await load.data();
-  const out = shapeReport(await row({ description: "text vechi", location: null, events: [] }));
+  const out = shapeReport(await row({ description: "text vechi", location: null, events: [] }), "");
 
   assert.equal(out.description, "text vechi");
   assert.equal(out.exact_location, null);
@@ -84,6 +85,6 @@ test("a value encrypted for another report does not decrypt into this one", asyn
   const { shapeReport } = await load.data();
   const stolen = encryptText("47.5,28.5", "report:99999999-9999-9999-9999-999999999999:location");
 
-  const out = shapeReport(await row({ location: stolen }));
+  const out = shapeReport(await row({ location: stolen }), "");
   assert.equal(out.exact_location, null);
 });

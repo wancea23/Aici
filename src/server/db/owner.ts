@@ -11,3 +11,6 @@ const sql = globalForDb.sql ?? postgres(url, poolOptions(url));
 globalForDb.sql = sql;
 
 export default sql;
+
+// The pool, or a transaction opened on it: for functions that are called with either.
+export type Db = typeof sql | postgres.TransactionSql;

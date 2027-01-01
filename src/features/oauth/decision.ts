@@ -1,9 +1,10 @@
-import { providerLabels, type OAuthProvider } from "@/features/oauth/providers";
+import { providerLabels, type OAuthProvider } from "@/features/oauth/labels";
 
 export type OAuthErrorCode =
   | "cancelled"
   | "state_invalid"
   | "provider_error"
+  | "too_many"
   | "not_configured"
   | "unverified_email"
   | "other_provider_exists"
@@ -12,7 +13,7 @@ export type OAuthErrorCode =
   | "session_required";
 
 export type OAuthLoginDecision =
-  | { action: "sign_in"; userId: string; twoFactor: boolean }
+  | { action: "sign_in"; userId: string }
   | { action: "create_user" }
   | { action: "require_password_link"; userId: string }
   | { action: "reject"; error: OAuthErrorCode };
@@ -32,17 +33,13 @@ export type OAuthLinkDecision =
 //      the user to sign in with their original method and link the new provider from /profile.
 // 3. Never create a brand-new account without a confirmed email address.
 export function decideOAuthLogin(input: {
-  existingIdentityUser: { id: string; twoFactor: boolean } | null;
+  existingIdentityUser: { id: string } | null;
   emailOwner: { id: string; localAuth: boolean; alreadyHasProvider: boolean } | null;
   email: string | null;
   emailVerified: boolean;
 }): OAuthLoginDecision {
   if (input.existingIdentityUser) {
-    return {
-      action: "sign_in",
-      userId: input.existingIdentityUser.id,
-      twoFactor: input.existingIdentityUser.twoFactor,
-    };
+    return { action: "sign_in", userId: input.existingIdentityUser.id };
   }
 
   if (!input.email || !input.emailVerified) {
@@ -112,6 +109,8 @@ export function oauthErrorMessage(code: string | undefined, provider?: OAuthProv
       return "Sesiunea de conectare a expirat sau nu mai este valabilă. Încearcă din nou.";
     case "provider_error":
       return `Nu am putut finaliza conectarea cu ${label}. Încearcă din nou.`;
+    case "too_many":
+      return "Prea multe încercări. Mai încearcă peste cel mult 15 minute sau intră cu email și parolă.";
     case "not_configured":
       return `Conectarea cu ${label} nu este activă momentan.`;
     case "unverified_email":

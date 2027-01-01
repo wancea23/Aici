@@ -1,5 +1,5 @@
 import "server-only";
-import sql from "@/server/db/owner";
+import sql, { type Db } from "@/server/db/owner";
 import { reportRateRules } from "@/features/reports/rate-limit";
 
 export type Rule = {
@@ -225,6 +225,6 @@ export function challengeDue(rule: Rule, attempts: number) {
   return rule.challengeAfter !== undefined && attempts >= rule.challengeAfter;
 }
 
-export async function clearLimit(rule: Rule, id: string) {
-  await sql`delete from staff_rate_limits where rate_key = ${rateKey(rule, id)}`;
+export async function clearLimit(rule: Rule, id: string, db: Db = sql) {
+  await db`delete from staff_rate_limits where rate_key = ${rateKey(rule, id)}`;
 }

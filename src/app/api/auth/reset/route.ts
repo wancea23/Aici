@@ -51,7 +51,7 @@ async function handlePost(req: Request) {
     targetId: user.id,
     client,
   });
-  return json({ next: "/login" });
+  return json({ next: "/login?done=reset" });
 }
 
 export const POST = safeRoute(handlePost);

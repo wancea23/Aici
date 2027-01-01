@@ -34,4 +34,7 @@ test("every map is made through mapOrNull", () => {
   const setup = makers[0][1];
   assert.equal(setup.split("new maplibregl.Map(").length - 1, 1);
   assert.ok(setup.includes("mapOrNull(() => new maplibregl.Map("), "setup.ts makes the map without mapOrNull");
+  // Waiting for the streets of another site would leave the map without our pins when that site is down.
+  assert.ok(setup.includes("style: emptyStyle"), "the map must not wait for openfreemap.org");
+  for (const [f, text] of code) assert.doesNotMatch(text, /\.(on|once)\("load"/, `${f} waits for the streets`);
 });

@@ -19,6 +19,13 @@ export function appUrl(req: Request): string | null {
   return process.env.NODE_ENV === "production" ? null : new URL(req.url).origin;
 }
 
+// Only these three go on to the server log. The rest of the error repeats the answer of the mail
+// server, and that often names the address of the person the mail was for.
+function mailProblem(err: unknown) {
+  const { code, command, responseCode } = (err ?? {}) as { code?: string; command?: string; responseCode?: number };
+  return new Error(`mail not sent: ${[code, command, responseCode].filter(Boolean).join(" ") || "no code"}`);
+}
+
 export async function sendMail(mail: Mail) {
   const env = mailEnv();
   if (!env.SMTP_HOST) {
@@ -39,7 +46,11 @@ export async function sendMail(mail: Mail) {
     requireTLS: true,
     auth: env.SMTP_USER ? { user: env.SMTP_USER, pass: env.SMTP_PASS ?? "" } : undefined,
   });
-  await transport.sendMail({ from: env.MAIL_FROM ?? env.SMTP_USER, ...mail });
+  try {
+    await transport.sendMail({ from: env.MAIL_FROM ?? env.SMTP_USER, ...mail });
+  } catch (err) {
+    throw mailProblem(err);
+  }
 }
 
 export function signupMail(email: string, link: string): Mail {
@@ -99,8 +110,9 @@ export function passwordResetMail(email: string, link: string, minutes: number):
   };
 }
 
-// Sent after a reset, so the owner notices if it wasn't them.
-export function passwordChangedMail(email: string, base: string): Mail {
+// Sent after a reset, so the owner notices if it wasn't them. disconnected: the social logins the
+// reset took off. Clicking one again before the password could open a second, empty account.
+export function passwordChangedMail(email: string, base: string, disconnected: string[] = []): Mail {
   return {
     to: email,
     subject: "Parola contului Aici a fost schimbată",
@@ -109,6 +121,11 @@ export function passwordChangedMail(email: string, base: string): Mail {
       "",
       `Parola contului Aici cu adresa ${email} a fost schimbată, iar contul a fost deconectat de pe toate dispozitivele.`,
       `Dacă ai fost tu, te poți conecta cu parola nouă: ${base}/sign-in`,
+      ...(disconnected.length > 0
+        ? [
+            `Am deconectat și ${disconnected.join(" și ")} de la cont. Intră întâi cu parola nouă, apoi refă legătura din Setări cont: ${base}/profile#setari`,
+          ]
+        : []),
       `Dacă nu ai fost tu, cere imediat o parolă nouă: ${base}/forgot-password`,
       "",
       "Echipa Aici",
@@ -148,7 +165,7 @@ export function oauthLinkMail(email: string, providerLabel: string, linked: bool
       "",
       linked
         ? `Contul tău Aici (${email}) poate fi folosit acum și pentru conectare cu ${providerLabel}.`
-        : `Conectarea cu ${providerLabel} a fost eliminată din contul tău Aici (${email}).`,
+        : `Conectarea cu ${providerLabel} a fost eliminată din contul tău Aici (${email}), iar celelalte dispozitive au fost deconectate.`,
       `Dacă nu ai fost tu, verifică imediat setările contului: ${base}/profile#setari`,
       "",
       "Echipa Aici",

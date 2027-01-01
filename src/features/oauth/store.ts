@@ -1,12 +1,14 @@
 import "server-only";
 import { randomUUID } from "node:crypto";
 import { cookies } from "next/headers";
-import sql from "@/server/db/owner";
-import { OAUTH_LINK_COOKIE, OAUTH_STATE_COOKIE } from "@/server/security/cookie";
+import sql, { type Db } from "@/server/db/owner";
+import { CITIZEN_COOKIE, OAUTH_LINK_COOKIE, OAUTH_STATE_COOKIE } from "@/server/security/cookie";
 import { decryptText, emailIndex, encryptText } from "@/server/security/crypto";
 import { newToken, sha256 } from "@/server/security/tokens";
 import { createPkce, type OAuthProvider } from "@/features/oauth/providers";
 import { canUnlinkProvider, maskEmail } from "@/features/oauth/decision";
+import { endOtherCitizenSessions, openCitizenSession } from "@/features/citizens/session";
+import { openLoginChallenge } from "@/features/two-factor/challenge";
 
 const STATE_TTL_SEC = 10 * 60;
 const LINK_TTL_SEC = 10 * 60;
@@ -59,15 +61,14 @@ export async function startOAuthFlow(input: {
 
 // Atomically consumes the one-time OAuth state and verifies it matches the browser's binding
 // cookie and the callback provider. Blocks login CSRF, replay, and provider mix-up attacks.
+// "not_started": no state or cookie of ours at all, "invalid": they match no sign in that is open.
 export async function consumeOAuthState(
   provider: OAuthProvider,
   rawState: string | null
-): Promise<ConsumedOAuthState | null> {
+): Promise<ConsumedOAuthState | "not_started" | "invalid"> {
   const cookieToken = (await cookies()).get(OAUTH_STATE_COOKIE)?.value ?? "";
-  await setEphemeralCookie(OAUTH_STATE_COOKIE, "", 0);
-
   if (!rawState || !tokenShape.test(rawState) || !tokenShape.test(cookieToken)) {
-    return null;
+    return "not_started";
   }
 
   const [row] = await sql<{
@@ -84,7 +85,9 @@ export async function consumeOAuthState(
       and expires_at > now()
     returning id, mode, user_id, code_verifier, next_path
   `;
-  if (!row) return null;
+  // The cookie stays: it may belong to a newer tab, where the person can still finish.
+  if (!row) return "invalid";
+  await setEphemeralCookie(OAUTH_STATE_COOKIE, "", 0);
 
   return {
     mode: row.mode,
@@ -99,7 +102,6 @@ export type PendingLink = {
   userId: string;
   provider: OAuthProvider;
   providerUserHash: string;
-  providerEmail: string | null;
   nextPath: string;
   accountEmail: string;
   maskedEmail: string;
@@ -111,21 +113,19 @@ export async function startPendingLink(input: {
   userId: string;
   provider: OAuthProvider;
   providerUserHash: string;
-  providerEmail: string | null;
   nextPath: string;
 }) {
   const id = randomUUID();
   const { token, hash } = newToken();
-  const sealedEmail = input.providerEmail ? encryptText(input.providerEmail, `oauth-link:${id}:email`) : null;
 
   await sql.begin(async (tx) => {
     await tx`delete from oauth_pending_links where user_id = ${input.userId} or expires_at <= now()`;
     await tx`
       insert into oauth_pending_links (
-        id, token_hash, user_id, provider, provider_user_hash, provider_email, next_path, expires_at
+        id, token_hash, user_id, provider, provider_user_hash, next_path, expires_at
       )
       values (
-        ${id}, ${hash}, ${input.userId}, ${input.provider}, ${input.providerUserHash}, ${sealedEmail},
+        ${id}, ${hash}, ${input.userId}, ${input.provider}, ${input.providerUserHash},
         ${input.nextPath}, now() + ${LINK_TTL_SEC}::int * interval '1 second'
       )
     `;
@@ -142,13 +142,12 @@ export async function currentPendingLink(): Promise<PendingLink | null> {
     user_id: string;
     provider: OAuthProvider;
     provider_user_hash: string;
-    provider_email: string | null;
     next_path: string;
     account_email: string;
     password_hash: string | null;
     two_factor: boolean;
   }[]>`
-    select l.id, l.user_id, l.provider, l.provider_user_hash, l.provider_email, l.next_path,
+    select l.id, l.user_id, l.provider, l.provider_user_hash, l.next_path,
            u.email as account_email, u.password_hash, u.totp_enabled_at is not null as two_factor
     from oauth_pending_links l
     join citizen_users u on u.id = l.user_id
@@ -157,13 +156,11 @@ export async function currentPendingLink(): Promise<PendingLink | null> {
   if (!row) return null;
 
   const accountEmail = decryptText(row.account_email, `citizen:${row.user_id}:email`);
-  const providerEmail = row.provider_email ? decryptText(row.provider_email, `oauth-link:${row.id}:email`) : null;
   return {
     id: row.id,
     userId: row.user_id,
     provider: row.provider,
     providerUserHash: row.provider_user_hash,
-    providerEmail,
     nextPath: row.next_path,
     accountEmail,
     maskedEmail: maskEmail(accountEmail),
@@ -180,65 +177,100 @@ export async function clearPendingLink() {
   await setEphemeralCookie(OAUTH_LINK_COOKIE, "", 0);
 }
 
+// First in every transaction that connects a login or opens an account through one. A password
+// reset, a disconnect and turning on two-step sign in lock the same row: one that is just being
+// saved is waited for and seen here, one that comes later waits and ends what was made here.
+async function lockAccount(tx: Db, userId: string) {
+  const [account] = await tx<{ two_factor: boolean }[]>`
+    select totp_enabled_at is not null as two_factor from citizen_users
+    where id = ${userId}
+    for no key update
+  `;
+  return account;
+}
+
+// Insert first and ask why it was refused after. With a look before the insert, two requests at the
+// same moment both saw nothing, and the second one ended in a server error.
+async function addIdentity(
+  db: Db,
+  input: { userId: string; provider: OAuthProvider; providerUserHash: string }
+): Promise<"linked" | "already_self" | "linked_to_other" | "provider_already_bound"> {
+  const [added] = await db`
+    insert into citizen_identities (user_id, provider, provider_user_hash)
+    values (${input.userId}, ${input.provider}, ${input.providerUserHash})
+    on conflict do nothing
+    returning id
+  `;
+  if (added) return "linked";
+
+  const [bySubject] = await db<{ user_id: string }[]>`
+    select user_id from citizen_identities
+    where provider = ${input.provider} and provider_user_hash = ${input.providerUserHash}
+  `;
+  if (!bySubject) return "provider_already_bound";
+  return bySubject.user_id === input.userId ? "already_self" : "linked_to_other";
+}
+
 export async function completePendingLink(
-  linkId: string
+  linkId: string,
+  userId: string
 ): Promise<"linked" | "expired" | "linked_to_other" | "provider_already_bound"> {
   const outcome = await sql.begin(async (tx) => {
-    const [pending] = await tx<{
-      id: string;
-      user_id: string;
-      provider: OAuthProvider;
-      provider_user_hash: string;
-      provider_email: string | null;
-    }[]>`
+    await lockAccount(tx, userId);
+    const [pending] = await tx<{ user_id: string; provider: OAuthProvider; provider_user_hash: string }[]>`
       delete from oauth_pending_links
       where id = ${linkId} and expires_at > now()
-      returning id, user_id, provider, provider_user_hash, provider_email
+      returning user_id, provider, provider_user_hash
     `;
     if (!pending) return "expired" as const;
 
-    const plainProviderEmail = pending.provider_email
-      ? decryptText(pending.provider_email, `oauth-link:${pending.id}:email`)
-      : null;
-
-    const [bySubject] = await tx<{ user_id: string }[]>`
-      select user_id from citizen_identities
-      where provider = ${pending.provider} and provider_user_hash = ${pending.provider_user_hash}
-    `;
-    if (bySubject) {
-      return bySubject.user_id === pending.user_id ? ("linked" as const) : ("linked_to_other" as const);
-    }
-
-    const [byProvider] = await tx<{ id: string }[]>`
-      select id from citizen_identities
-      where user_id = ${pending.user_id} and provider = ${pending.provider}
-    `;
-    if (byProvider) return "provider_already_bound" as const;
-
-    const identityId = randomUUID();
-    const sealedEmail = plainProviderEmail ? encryptText(plainProviderEmail, `identity:${identityId}:email`) : null;
-    await tx`
-      insert into citizen_identities (id, user_id, provider, provider_user_hash, provider_email)
-      values (${identityId}, ${pending.user_id}, ${pending.provider}, ${pending.provider_user_hash}, ${sealedEmail})
-    `;
-    return "linked" as const;
+    const added = await addIdentity(tx, {
+      userId: pending.user_id,
+      provider: pending.provider,
+      providerUserHash: pending.provider_user_hash,
+    });
+    return added === "already_self" ? ("linked" as const) : added;
   });
 
   await setEphemeralCookie(OAUTH_LINK_COOKIE, "", 0);
   return outcome;
 }
 
+// Opens an account through a connected login: "session", or "code" when two-step sign in is on and
+// the code was not checked yet (codeDone). Null when that login was disconnected meanwhile. The
+// browser gets its cookie last, so an error on the way leaves it with nothing.
+export async function startSocialSession(
+  userId: string,
+  provider: OAuthProvider,
+  providerUserHash: string,
+  codeDone = false
+): Promise<"session" | "code" | null> {
+  const opened = await sql.begin(async (tx) => {
+    const account = await lockAccount(tx, userId);
+    const [login] = await tx`
+      select 1 from citizen_identities
+      where user_id = ${userId} and provider = ${provider} and provider_user_hash = ${providerUserHash}
+    `;
+    if (!account || !login) return null;
+    if (account.two_factor && !codeDone) {
+      return { step: "code" as const, giveCookie: await openLoginChallenge("citizen", userId, tx) };
+    }
+    return { step: "session" as const, giveCookie: await openCitizenSession(userId, tx) };
+  });
+  if (!opened) return null;
+  await opened.giveCookie();
+  return opened.step;
+}
+
 export async function findIdentityUser(
   provider: OAuthProvider,
   providerUserHash: string
-): Promise<{ id: string; twoFactor: boolean } | null> {
-  const [row] = await sql<{ id: string; two_factor: boolean }[]>`
-    select u.id, u.totp_enabled_at is not null as two_factor
-    from citizen_identities i
-    join citizen_users u on u.id = i.user_id
-    where i.provider = ${provider} and i.provider_user_hash = ${providerUserHash}
+): Promise<{ id: string } | null> {
+  const [row] = await sql<{ id: string }[]>`
+    select user_id as id from citizen_identities
+    where provider = ${provider} and provider_user_hash = ${providerUserHash}
   `;
-  return row ? { id: row.id, twoFactor: row.two_factor } : null;
+  return row ?? null;
 }
 
 export async function findEmailOwnerForOAuth(
@@ -264,8 +296,7 @@ export async function createOAuthCitizen(input: {
   email: string;
   provider: OAuthProvider;
   providerUserHash: string;
-  providerEmail: string | null;
-}): Promise<{ id: string } | "email_exists"> {
+}): Promise<{ id: string } | "exists"> {
   const eHash = emailIndex(input.email);
   return sql.begin(async (tx) => {
     // Discard any unconfirmed password signups for this email so a stale verification link
@@ -279,50 +310,28 @@ export async function createOAuthCitizen(input: {
       on conflict (email_hash) do nothing
       returning id
     `;
-    if (!created) return "email_exists" as const;
+    if (!created) return "exists" as const;
 
-    const identityId = randomUUID();
-    const sealedProviderEmail = input.providerEmail
-      ? encryptText(input.providerEmail, `identity:${identityId}:email`)
-      : null;
-    await tx`
-      insert into citizen_identities (id, user_id, provider, provider_user_hash, provider_email)
-      values (${identityId}, ${userId}, ${input.provider}, ${input.providerUserHash}, ${sealedProviderEmail})
-    `;
+    const added = await addIdentity(tx, { userId, provider: input.provider, providerUserHash: input.providerUserHash });
+    if (added !== "linked") {
+      // another tab made the account a moment ago, under another email
+      await tx`delete from citizen_users where id = ${userId}`;
+      return "exists" as const;
+    }
     return { id: userId };
   });
 }
 
-export async function linkIdentityDirect(input: {
-  userId: string;
-  provider: OAuthProvider;
-  providerUserHash: string;
-  providerEmail: string | null;
-}): Promise<"linked" | "already_self" | "linked_to_other" | "provider_already_bound"> {
+// From the profile. The password was asked before the trip to the provider, and a reset in between
+// ended the session that asked. So that session has to be there still, looked up after the lock.
+export async function linkIdentityDirect(input: { userId: string; provider: OAuthProvider; providerUserHash: string }) {
+  const token = (await cookies()).get(CITIZEN_COOKIE)?.value ?? "";
   return sql.begin(async (tx) => {
-    const [bySubject] = await tx<{ user_id: string }[]>`
-      select user_id from citizen_identities
-      where provider = ${input.provider} and provider_user_hash = ${input.providerUserHash}
+    await lockAccount(tx, input.userId);
+    const [session] = await tx`
+      select 1 from citizen_sessions where user_id = ${input.userId} and token_hash = ${sha256(token)}
     `;
-    if (bySubject) {
-      return bySubject.user_id === input.userId ? ("already_self" as const) : ("linked_to_other" as const);
-    }
-
-    const [byProvider] = await tx<{ id: string }[]>`
-      select id from citizen_identities
-      where user_id = ${input.userId} and provider = ${input.provider}
-    `;
-    if (byProvider) return "provider_already_bound" as const;
-
-    const identityId = randomUUID();
-    const sealedEmail = input.providerEmail
-      ? encryptText(input.providerEmail, `identity:${identityId}:email`)
-      : null;
-    await tx`
-      insert into citizen_identities (id, user_id, provider, provider_user_hash, provider_email)
-      values (${identityId}, ${input.userId}, ${input.provider}, ${input.providerUserHash}, ${sealedEmail})
-    `;
-    return "linked" as const;
+    return session ? addIdentity(tx, input) : ("session_required" as const);
   });
 }
 
@@ -340,6 +349,8 @@ export async function listCitizenIdentities(userId: string): Promise<LinkedIdent
   return rows.map((r) => ({ provider: r.provider, linkedAt: new Date(r.created_at).toISOString() }));
 }
 
+// Signs the other devices out too: whoever came in with the provider's account may still be there.
+// All or nothing, because the second try after half of it would only hear "not connected".
 export async function unlinkIdentity(
   userId: string,
   provider: OAuthProvider
@@ -349,7 +360,7 @@ export async function unlinkIdentity(
     const [account] = await tx<{ has_password: boolean }[]>`
       select password_hash is not null as has_password
       from citizen_users where id = ${userId}
-      for update
+      for no key update
     `;
     if (!account) return "not_linked" as const;
 
@@ -363,6 +374,9 @@ export async function unlinkIdentity(
     }
 
     await tx`delete from citizen_identities where user_id = ${userId} and provider = ${provider}`;
+    // a sign in through it may be waiting for the code right now
+    await tx`delete from login_challenges where account_type = 'citizen' and user_id = ${userId}`;
+    await endOtherCitizenSessions(userId, tx);
     return "unlinked" as const;
   });
 }
