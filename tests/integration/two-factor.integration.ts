@@ -258,6 +258,10 @@ test("staff: the code step slows down wrong guesses, checks the account again, a
   await sql`update staff_users set is_active = true where id = ${id}`;
   const fresh = new Jar();
   assert.deepEqual((await login(fresh)).data, { twoFactor: true });
+  // the right code above signed nobody in, so the wrong guesses before it still count
+  const waits = await post(fresh, "/api/auth/login/code", { code: backup[0] });
+  assert.equal(waits.status, 429);
+  await new Promise((resolve) => setTimeout(resolve, Number(waits.data.retryAfter) * 1000 + 200));
   const ok = await post(fresh, "/api/auth/login/code", { code: backup[0] });
   assert.deepEqual(ok.data, { next: "/dashboard" });
   assert.ok(fresh.has("aici_session") && !fresh.has("aici_2fa_staff"));
