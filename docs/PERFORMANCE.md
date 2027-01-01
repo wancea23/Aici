@@ -39,7 +39,11 @@ then run through postgres.js against it, and `npm run db:migrate` was run on the
   parameter took two trips (postgres.js first asks the parameter types). Now on for a direct
   address and off for a pooled one; `DB_PREPARE` overrides it.
 - **Connections for serverless.** Idle connections close after 20 s, `DB_POOL_MAX` sets the pool
-  size.
+  size. A server has two pools, so it opens at most twice that many connections (before, the pages
+  and the API routes each had their own owner pool, which made three).
+- **A silent database is given up on.** A query without an answer is cancelled after 8 seconds and
+  the visitor gets the usual error instead of an empty page. The largest photo and an export of
+  2000 reports still fit in that time on a line of 10 Mbit/s to the database. Migrations have no limit.
 - **Public map**: its list is kept in memory for 15 s (`src/server/short-cache.ts`), so a crowd
   opening the map causes one query, not one per visitor. A new report appears within 15 s.
 - **Upload**: the phone shrinks the photo to 1600 px (what the server keeps anyway, about 40%
@@ -53,7 +57,8 @@ then run through postgres.js against it, and `npm run db:migrate` was run on the
    the current beta database it takes a second; it locks new reports for about 6 s per million.
 2. **Vercel + Neon:** use Neon's **pooled** connection string (the host with `-pooler`) for
    `DATABASE_URL` in Vercel, and set `DB_POOL_MAX=3`. Every Vercel instance opens its own pools
-   (two of them: owner and app_data), so many instances can run out of Neon's direct connections.
+   (two of them: owner and app_data, so up to 6 connections), and many instances can run out of
+   Neon's direct connections.
    Neon's pooler supports protocol-level prepared statements, the kind postgres.js uses
    (PgBouncer 1.22+, see https://neon.com/docs/connect/connection-pooling), so set
    `DB_PREPARE=true` there too, then check that a report still saves.

@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { sameOrigin } from "@/server/security/csrf";
+import { readJson } from "@/server/http/read-json";
 import { clientInfo } from "@/server/http/request";
 import { fail, json, tooMany } from "@/server/http/responses";
 import { requireStaffApi } from "@/features/staff/dal";
@@ -23,7 +24,7 @@ async function handlePost(req: Request) {
   const auth = await requireStaffApi({ allowPasswordReset: true });
   if (!auth.ok) return auth.response;
 
-  const parsed = input.safeParse(await req.json().catch(() => null));
+  const parsed = input.safeParse(await readJson(req));
   if (!parsed.success) return fail(400, "Completează ambele parole.");
   const { current, password } = parsed.data;
   const client = clientInfo(req);

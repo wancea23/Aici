@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { sameOrigin } from "@/server/security/csrf";
+import { readJson } from "@/server/http/read-json";
 import { fail, json } from "@/server/http/responses";
 import { openLogin } from "@/server/security/login-limit";
 import { burnPasswordCheck, hashPassword, needsRehash, verifyPassword } from "@/server/security/password";
@@ -23,7 +24,7 @@ const input = z.object({
 async function handlePost(req: Request) {
   if (!sameOrigin(req)) return fail(403, "Cerere respinsă.");
 
-  const parsed = input.safeParse(await req.json().catch(() => null));
+  const parsed = input.safeParse(await readJson(req));
   if (!parsed.success) return fail(400, "Completează emailul și parola.");
   const { email, password, altcha } = parsed.data;
 

@@ -89,19 +89,22 @@ function peppered(password: string) {
   return createHmac("sha256", key).update(normalizePassword(password)).digest("base64");
 }
 
-// Each hash takes about 19 MB and some CPU, so only a few run at once.
-const slots = Math.max(1, availableParallelism() - 1);
+// Each hash takes about 19 MB and some CPU, so only a few run at once. Two at most: hashing shares
+// Node's 4 background threads with file reads, gzip and photos, and those have to go on meanwhile.
+const slots = Math.min(2, Math.max(1, availableParallelism() - 1));
 let running = 0;
 const waiting: (() => void)[] = [];
 
 async function limited<T>(task: () => Promise<T>): Promise<T> {
-  if (running >= slots) await new Promise<void>((resolve) => waiting.push(resolve));
-  running++;
+  if (running < slots) running++;
+  else await new Promise<void>((resolve) => waiting.push(resolve));
   try {
     return await task();
   } finally {
-    running--;
-    waiting.shift()?.();
+    // A finished hash hands its place to the next one, so nobody can take it in between.
+    const next = waiting.shift();
+    if (next) next();
+    else running--;
   }
 }
 
@@ -139,7 +142,7 @@ export function needsRehash(passwordHash: string) {
 let dummyHash: Promise<string> | null = null;
 
 export async function burnPasswordCheck(password: string) {
-  dummyHash ??= hash(randomBytes(32), ARGON);
+  dummyHash ??= limited(() => hash(randomBytes(32), ARGON));
   await verifyPassword(await dummyHash, password);
   return false;
 }
