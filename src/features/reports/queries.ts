@@ -186,7 +186,7 @@ export async function countReports(): Promise<BoardTotals> {
 export async function listReports({ filter, page, code }: BoardView = { filter: null, page: 1 }): Promise<Report[]> {
   // The order of the list. The id decides between reports from the same moment, so none is on two
   // pages or on none.
-  const order = (sql: postgres.Sql) =>
+  const order = (sql: postgres.TransactionSql) =>
     filter === "overdue" ? sql`r.created_at, r.id` : sql`r.created_at desc, r.id desc`;
   // The ids of the page first, and the rest only for those. In one query Postgres also worked out the
   // photo, the members and the history of every report on the pages before this one.
